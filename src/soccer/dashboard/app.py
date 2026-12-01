@@ -1958,6 +1958,12 @@ def _render_live_record(record: LiveRecord) -> None:
             _score_row(f"Model, on the {s.n_with_odds} with odds", s.model_on_odds),
             _score_row(f"Market (closing line), same {s.n_with_odds}", s.market),
         ]
+    if s.model_on_prematch is not None and s.prematch is not None:
+        n = s.n_with_prematch
+        rows += [
+            _score_row(f"Model, on the {n} with a pre-match line", s.model_on_prematch),
+            _score_row(f"Pre-match line (what Upcoming led with), same {n}", s.prematch),
+        ]
     st.markdown(_html_table(rows), unsafe_allow_html=True)
     if record.is_small:
         st.warning(
@@ -2433,12 +2439,23 @@ def _render_fixtures(fixtures: list[FixtureForecast]) -> None:
         )
         if choice != "All competitions":
             fixtures = [f for f in fixtures if f.competition == choice]
-    forecastable = [f for f in fixtures if f.slate is not None]
-    uncovered = [f for f in fixtures if f.slate is None]
-    st.caption(
-        f"{len(forecastable)} of {len(fixtures)} upcoming matches forecast from each league's "
-        "model (shots-on-target Poisson over recent seasons). Directional, not precise."
-    )
+    forecastable = [f for f in fixtures if f.headline is not None]
+    uncovered = [f for f in fixtures if f.headline is None]
+    led = [f for f in forecastable if f.from_odds]
+    if led:
+        st.caption(
+            f"{len(forecastable)} of {len(fixtures)} upcoming matches forecast. "
+            f"**{len(led)} lead with the bookmakers' pre-match line** (margin removed) — "
+            "measurably the stronger forecast — with the model's own numbers beside them; the "
+            "rest are the model alone (bookmakers price only the coming round, and no cups "
+            "here). Directional, not precise."
+        )
+    else:
+        st.caption(
+            f"{len(forecastable)} of {len(fixtures)} upcoming matches forecast from each "
+            "league's model (ratings built from past closing odds, over recent seasons). "
+            "Directional, not precise."
+        )
     if not forecastable:
         st.info(
             "No forecastable fixtures here yet. Go to **Home** to update fixtures and add a "
@@ -2460,12 +2477,12 @@ def _render_fixtures(fixtures: list[FixtureForecast]) -> None:
         "BTTS",
         "Favourite",
         "Confidence",
-        "Market 1·X·2",
+        *(["Source", "Model 1·X·2"] if led else ["Market 1·X·2"]),
     ]
     body = ""
     for f in forecastable:
-        assert f.slate is not None  # `forecastable` was already filtered to slate is not None
-        s = f.slate
+        s = f.headline
+        assert s is not None  # `forecastable` was already filtered to headline is not None
         home_p, draw_p, away_p = (m.probability for m in s.result)
         over25 = next(o for o in s.over_under if o.line == 2.5).over
         btts_yes = next(m.probability for m in s.btts if m.name == "Yes")
@@ -2489,7 +2506,7 @@ def _render_fixtures(fixtures: list[FixtureForecast]) -> None:
             _pct_cell(btts_yes, btts_yes >= 0.5),
             f'<span style="color:{_YES}">{_esc(fav)}</span>',
             _confidence_cell(pick_p),
-            _market_cell(f.market),
+            *([_source_cell(f), _model_cell(f)] if led else [_market_cell(f.market)]),
         ]
         tds = "".join(f'<td style="padding:3px 12px 3px 0">{c}</td>' for c in cells)
         body += f'<tr style="border-top:1px solid #33333322">{tds}</tr>'
@@ -2500,14 +2517,26 @@ def _render_fixtures(fixtures: list[FixtureForecast]) -> None:
         unsafe_allow_html=True,
     )
     st.caption(
-        "Exp gls = the model's expected goals per side (this is where matches differ — the "
+        "Exp gls = expected goals per side (this is where matches differ — the "
         "single most-likely scoreline is 1-1 for most games and only ~12% likely, so it's not "
         "shown). 1/X/2 = home / draw / away win. O2.5 = over 2.5 goals. BTTS = both teams score. "
-        "Confidence = the probability the model gave its favourite; ~33% is a coin flip, "
+        "Confidence = the probability given to the favourite; ~33% is a coin flip, "
         "anything near that is barely a lean."
     )
     priced = [f.market for f in forecastable if f.market is not None]
-    if priced:
+    if led:
+        latest = max(m.observed_at for m in priced)
+        books = ", ".join(sorted({m.book for m in priced}))
+        st.caption(
+            f"Source **Odds** = the bookmakers' pre-match line ({books}; football-data.co.uk, "
+            f"checked {latest:%d %b %H:%M} UTC), margin removed. 1/X/2 are those prices "
+            "exactly; expected goals, O2.5 and BTTS are what the prices imply. This is the "
+            "market's view, not the model's: over 2021/22–2026/27 such lines sat 0.004 from the "
+            "closing line against the model's 0.011 (log loss, 34,891 matches), and mixing the "
+            "model in added nothing. **Model 1·X·2** is the model's own forecast for the same "
+            "match — both are recorded and graded on the Scorecard's Live record."
+        )
+    elif priced:
         latest = max(m.observed_at for m in priced)
         st.caption(
             f"Market = the bookmakers' current line for {len(priced)} of these matches "
@@ -2531,6 +2560,20 @@ MARKET_HONESTY = (
     "accurate than even the bookmakers' early line, and when they disagree the line moves "
     "toward the model only about half the time — a coin flip."
 )
+
+
+def _source_cell(f: FixtureForecast) -> str:
+    if not f.from_odds:
+        return f'<span style="color:{_MUTE}">Model</span>'
+    return "<b>Odds</b>"
+
+
+def _model_cell(f: FixtureForecast) -> str:
+    """The model's own 1X2 beside an odds-led row; blank where the model IS the row."""
+    if not f.from_odds or f.slate is None:
+        return ""
+    h, d, a = (round(100 * m.probability) for m in f.slate.result)
+    return f'<span style="color:{_MUTE};font-variant-numeric:tabular-nums">{h} · {d} · {a}</span>'
 
 
 def _market_cell(m: MarketLine | None) -> str:

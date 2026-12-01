@@ -17,7 +17,7 @@ import pickle
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar, cast
@@ -43,8 +43,15 @@ from soccer.domain.names import normalize_name
 from soccer.models.dixon_coles import DixonColesModel
 from soccer.models.elo import EloRating, power_ranking
 from soccer.models.evaluation import ForecastReport
-from soccer.models.markets import MarketSlate
-from soccer.models.poisson import DEFAULT_RHO, PoissonModel, calibrate_model, fit_poisson_shots
+from soccer.models.markets import Market, MarketSlate
+from soccer.models.poisson import (
+    DEFAULT_RHO,
+    PoissonModel,
+    calibrate_model,
+    fit_poisson_shots,
+    implied_goal_rates,
+    implied_goal_rates_with_total,
+)
 from soccer.models.season_backtest import SeasonBacktest
 from soccer.models.simulation import (
     TeamProjection,
@@ -2529,6 +2536,65 @@ class FixtureForecast:
     """The model's normalized team names (football-data.co.uk spelling for leagues)."""
     market: MarketLine | None = None
     """The bookmakers' current line for this fixture, when football-data.co.uk prices it."""
+    market_slate: MarketSlate | None = None
+    """Every market implied by `market`: its 1X2 exactly, the rest from the expected goals
+    the prices imply (so they stay mutually consistent). None without `market`."""
+
+    @property
+    def headline(self) -> MarketSlate | None:
+        """What the Upcoming list leads with: the bookmakers' line where there is one
+        (measurably the stronger forecast -- see PREMATCH_ODDS_HEADLINE), else the model.
+        `slate` is always the model's own."""
+        if PREMATCH_ODDS_HEADLINE and self.market_slate is not None:
+            return self.market_slate
+        return self.slate
+
+    @property
+    def from_odds(self) -> bool:
+        return PREMATCH_ODDS_HEADLINE and self.market_slate is not None
+
+
+# Lead the Upcoming forecasts with the bookmakers' pre-match line where a fixture has one
+# (football-data.co.uk's fixtures files, `MarketLine`); the model's own forecast stays beside
+# it and is all there is beyond the coming round and for cups. Measured 2026-11-16,
+# `scripts/prematch_odds_backtest.py`: the live walk-forward, 18 divisions, 2021/22-2026/27
+# holdout (34,891 matches), log-loss gap to the vig-free closing line --
+#   model alone                              +0.01088 +/- 0.00074
+#   pre-match market average alone           +0.00408 +/- 0.00041
+#   blend, weight fit on 2019/20-2020/21     +0.00407  (vs odds alone: -0.00000 +/- 0.00007)
+#   Bet365 pre-match alone / blended at 15%  +0.00434 / +0.00428
+# The pre-match line is closer to the close in all 18 divisions and the model adds nothing
+# measurable on top, so the line is shown as it is -- no blend. It is the market's view, not
+# the model's: False puts the model back in the lead everywhere. (Named outside FORECAST_* on
+# purpose: not a model setting, so it does not change forecast_model_version.)
+PREMATCH_ODDS_HEADLINE = True
+
+
+def implied_slate(home: str, away: str, line: MarketLine) -> MarketSlate:
+    """The full market slate a bookmakers' line implies.
+
+    The vig-free prices are inverted into the market's expected goals (1X2 jointly with the
+    over/under 2.5 where priced -- the same inversion the ratings use on closing lines), and
+    every market is read off that score grid. The 1X2 and double chance are then set to the
+    vig-free prices exactly, so the headline is the line itself, not a fit to it.
+    """
+    from soccer.models.markets import compute_markets
+
+    h, d, a = line.probs
+    if line.over25 is not None:
+        lam, mu = implied_goal_rates_with_total(round(h, 3), round(a, 3), round(line.over25, 3))
+    else:
+        lam, mu = implied_goal_rates(round(h, 3), round(a, 3))
+    slate = compute_markets(home, away, lam, mu, DEFAULT_RHO)
+    return replace(
+        slate,
+        result=[Market(home, h), Market("Draw", d), Market(away, a)],
+        double_chance=[
+            Market(f"{home} or Draw", h + d),
+            Market(f"{home} or {away}", h + a),
+            Market(f"Draw or {away}", d + a),
+        ],
+    )
 
 
 # Cup competitions forecast by the cross-league model, and its measured standing so every
@@ -2723,6 +2789,7 @@ def fixture_forecasts(
                 away,
                 slate,
                 market=market,
+                market_slate=implied_slate(home, away, market) if market else None,
                 match_id=v.match_id,
                 division=division,
                 home_norm=hn if slate else None,
@@ -2751,8 +2818,9 @@ def cup_model_version() -> str:
 
 
 def ledger_rows(forecasts: Sequence[FixtureForecast]) -> list[PublishedForecast]:
-    """The ledger's record of a fixture list: one row per fixture that actually has a
-    forecast (an unforecast fixture has nothing to grade)."""
+    """The ledger's record of a fixture list: one row per fixture the MODEL forecast, with
+    the bookmakers' line shown beside it where there was one -- so the live record grades
+    both (an unforecast fixture has nothing of the model's to grade)."""
     league_version, cup_version = forecast_model_version(), cup_model_version()
     rows = []
     for f in forecasts:
@@ -2776,6 +2844,8 @@ def ledger_rows(forecasts: Sequence[FixtureForecast]) -> list[PublishedForecast]
                 away_xg=f.slate.away_expected,
                 model_version=cup_version if f.experimental else league_version,
                 team_news=False,  # the fixture list shows the base model, never the nudge
+                prematch=f.market.probs if f.market else None,
+                prematch_book=f.market.book if f.market else None,
             )
         )
     return rows
