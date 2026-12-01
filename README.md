@@ -134,7 +134,15 @@ as its close, which allows a test that needs no betting record: when the model d
 the early line, does the close move toward the model? Measured over six seasons in six leagues
 (~1,000-1,700 disagreements each), it does so about half the time, which is a coin flip. The
 model also trails even the early line on log loss. So the Scorecard's **Line movement**
-section says plainly that the model's disagreements with the market are noise. `soccer value`
+section says plainly that the model's disagreements with the market are noise.
+
+Because that line is the stronger forecast, the Upcoming list now **leads with it** wherever a
+fixture has one, marked **Odds**, with the model's own 1X2 beside it; every other fixture is the
+model alone. Measured on 2021/22–2026/27 (34,891 matches, `scripts/prematch_odds_backtest.py`),
+the pre-match line sat +0.0041 from the closing line against the model's +0.0109, and blending
+the model in added nothing. Expected goals, O2.5 and BTTS on those rows are what the prices
+imply. The forecast ledger records the line beside each model forecast and grades both.
+`PREMATCH_ODDS_HEADLINE = False` puts the model back in the lead. `soccer value`
 separately measures betting the model's positive-EV picks at the closing 1X2 odds already in
 the files (Pinnacle's close where present; it stops in January 2026, after which the market
 average is used). On 2024/25 Premier League the model beats the base-rate

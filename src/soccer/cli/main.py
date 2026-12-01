@@ -1666,6 +1666,15 @@ def ledger(
                 ("Model, matches with odds", summary.n_with_odds, summary.model_on_odds),
                 ("Market (closing line)", summary.n_with_odds, summary.market),
             ]
+        if summary.model_on_prematch is not None and summary.prematch is not None:
+            rows += [
+                (
+                    "Model, with a pre-match line",
+                    summary.n_with_prematch,
+                    summary.model_on_prematch,
+                ),
+                ("Pre-match line (shown)", summary.n_with_prematch, summary.prematch),
+            ]
         for name, n, sc in rows:
             tbl.add_row(name, str(n), f"{sc.log_loss:.4f}", f"{sc.rps:.4f}", f"{sc.brier:.4f}")
         console.print(tbl)
