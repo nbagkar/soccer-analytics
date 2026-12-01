@@ -46,7 +46,8 @@ analytics (real xG, shot data). The read-only Streamlit dashboard is organised i
   the bookmakers); and the **Season** projection (Monte Carlo title / top-four / relegation odds)
 - **Player scouting** — StatsBomb leaderboard, percentile fingerprints, match logs, similar players
 - **Market intelligence** — **Bookmakers' lines** for upcoming matches against the model, and the
-  **Scorecard**: model vs the closing line, calibration, and early-to-close line movement
+  **Scorecard**: model vs the closing line, calibration, early-to-close line movement,
+  and the **Live record** of forecasts actually published before kickoff
 - **Team & match analysis** — **League tables** (standings, form, underlying xG), **Teams** (one
   club with a season-on-season trajectory), **Records** (streaks, all-time honours) and
   **Match xG** (timeline, shot map, shot log)
@@ -71,6 +72,13 @@ for upcoming matches are needed or used). Walk-forward against the closing line,
 about a third of the model's log-loss gap — +0.0194 → +0.0127 on 10,021 matches across nine
 leagues it was never tuned on, with all 18 leagues tested improving. The model still trails
 the closing line; it is a better-informed forecaster, not a source of betting edge.
+
+Next, ratings were made opponent-adjusted: each club is rated against the sides it actually
+faced, not by its raw average, so a run against the top three no longer reads as weakness.
+With its settings re-fitted on 2012/13–2020/21 only, the gap to the closing line on the
+untouched 2021/22–2026/27 seasons fell +0.0132 → +0.0112 (41,664 matches, 18 leagues; 16 of
+them better, Scotland worse), and +0.0216 → +0.0134 for clubs with under six games behind
+their rating. `scripts/forecast_experiment.py` reruns the measurement.
 
 Two more ideas were measured and rejected (Phase C, `scripts/experiments/phase_c/`): days of rest since each side's last league game, and a gradient-boosted model stacked on the forecasts. Over ~42,000 walk-forward matches in 14 leagues, rest moved the gap to the closing line by less than its standard error, and boosting made it worse in every league. Forecasts and the Scorecard now name the model configuration that produced them (e.g. `m-8af71e8`), derived from its settings.
 
@@ -105,6 +113,15 @@ first visit is fast. Live scores refresh when you look at them, once they're 30 
 old. Every page warns plainly if data is stale or a refresh failed, and adjusted forecasts
 show the date of the team news they use. **Home → Keep it current** does the same on
 demand, and `soccer serve` runs the very same refreshes unattended.
+
+Backtests are re-enactments, so the app also keeps a **forecast ledger**: every time the
+upcoming fixtures are forecast (the Predictions page, its background warm-up, `soccer serve`),
+each fixture's forecast is recorded — the first one published and the last before kickoff,
+tagged with a hash of the model's settings — and frozen at kickoff. As results land they are
+graded (log loss, RPS, Brier) against base rates and, once football-data.co.uk posts it, the
+closing line. The Scorecard's **Live record**, `soccer ledger` and the assistant ("how accurate
+have the predictions been?") report it, and say plainly while the sample is too small to mean
+much. It fills only while real fixtures flow in (a football-data.org token).
 
 `soccer check` self-checks the loaded data (season ordering, duplicates, split club names,
 future-dated results) and runs in `soccer doctor` and the weekly review — so a data defect
@@ -166,7 +183,8 @@ soccer matches       # the ingested live centre, read from SQLite
 | `soccer players` | Player leaderboard — xG, non-penalty xG, goals, finishing (G-xG) |
 | `soccer probe-api-football` | Optional paid source: measure what your API-Football key covers (6 competitions × 10 endpoints, ~61 requests, quota-checked) and write `docs/api-football-coverage.md` |
 | `soccer dashboard` | Launch the read-only Streamlit dashboard |
-| `soccer serve` | Run the dashboard's refreshes unattended on a cadence (live scores, fixtures, current-season results, injury news and squads when stale, housekeeping) |
+| `soccer serve` | Run the dashboard's refreshes unattended on a cadence (live scores, fixtures, current-season results, injury news and squads when stale, the forecast ledger, housekeeping) |
+| `soccer ledger` | The live track record: published pre-kickoff forecasts graded vs closing line and base rates, by model version |
 | `soccer check` | Self-check the loaded data; exits non-zero on errors |
 | `soccer aliases-suggest` | Surface probable duplicate entities to review |
 | `soccer alias-add` | Declare two names refer to the same entity |
@@ -227,8 +245,9 @@ free APIs / open datasets
 - `src/soccer/dashboard/` — pages, the assistant, refresh actions, background auto-refresh
 - `src/soccer/cli/` — the `soccer` command
 
-The `data/` directory holds `raw/` (snapshots), `live.sqlite`, `analytics.duckdb` and
-`usage.sqlite` (the local usage log, kept separate so logging never invalidates data caches).
+The `data/` directory holds `raw/` (snapshots), `live.sqlite`, `analytics.duckdb`,
+`usage.sqlite` (the local usage log) and `ledger.sqlite` (the forecast ledger) — the last two
+kept separate so writing them never invalidates data caches.
 
 Two design commitments worth calling out. **Identity is never assumed from names** — a
 provider's stable id is trusted for its own records; linking across sources by name is
