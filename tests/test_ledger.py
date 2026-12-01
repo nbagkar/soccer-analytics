@@ -372,10 +372,11 @@ class TestDashboardHook:
         assert record_fixture_forecasts(blocker / "ledger.sqlite", forecasts) is None
 
     def test_model_version_changes_with_a_forecast_constant(self, monkeypatch) -> None:
+        # one id for the page label and the ledger (unified with main's forecast_model_version)
         from soccer.dashboard import data
 
         before = data.forecast_model_version()
-        assert before.startswith("league-") and data.forecast_model_version(cup=True) != before
+        assert before.startswith("m-") and data.cup_model_version().startswith("cup-")
         monkeypatch.setattr(data, "FORECAST_SPREAD", data.FORECAST_SPREAD + 0.01)
         assert data.forecast_model_version() != before
 

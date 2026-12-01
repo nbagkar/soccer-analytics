@@ -35,23 +35,25 @@ entity/match resolution with a source crosswalk → SQLite live state → curate
 replay-from-raw, plus historical results (football-data.co.uk → DuckDB) with computed
 league tables, Elo power rankings, ratio-method and Dixon-Coles-MLE match forecasting,
 Monte Carlo league simulations, walk-forward forecast backtesting, and StatsBomb event
-analytics (real xG, shot data). The read-only Streamlit dashboard has:
+analytics (real xG, shot data). The read-only Streamlit dashboard is organised in six sections:
 
-- **Ask a question** — the built-in assistant (below), at parity with the pages
-- **Live scores** — what's in play now, else the last week's results
-- **Predictions** — upcoming fixtures with forecasts (Champions League ties via an
-  experimental cross-league model: domestic ratings plus league strengths fitted on past
-  cup results, +3.5% ± 2% skill over base rates in a walk-forward backtest); any **Matchup** (market slate,
-  correct-score grid, team-news adjustment, attribution); the **Season** projection
-  (Monte Carlo title / top-four / relegation odds); and the **Scorecard** — model vs the
-  bookmaker's closing line, with calibration, plus the **Live record** of forecasts actually
-  published before kickoff
-- **League tables** — standings, form guide, and underlying (xG) performance
-- **Teams** — one club at a glance, with a season-on-season trajectory
-- **Records** — this season's streaks and standout results, plus all-time honours
-- **Analysis** — StatsBomb match xG (timeline, shot map, shot log) and player scouting
-  (leaderboard, percentile fingerprints, match logs, similar players)
-- **About & sources** — data health and optional data top-ups
+- **Home** — data status, quick actions and an Ask box; **About & sources** for data health and
+  optional top-ups
+- **Predictions** — upcoming fixtures with forecasts beside the bookmakers' line (Champions
+  League ties via an experimental cross-league model: domestic ratings plus league strengths
+  fitted on past cup results, +3.5% ± 2% skill over base rates in a walk-forward backtest);
+  any **Matchup** (market slate, correct-score grid, team-news adjustment, attribution, model vs
+  the bookmakers); and the **Season** projection (Monte Carlo title / top-four / relegation odds)
+- **Player scouting** — StatsBomb leaderboard, percentile fingerprints, match logs, similar players
+- **Market intelligence** — **Bookmakers' lines** for upcoming matches against the model, and the
+  **Scorecard**: model vs the closing line, calibration, early-to-close line movement,
+  and the **Live record** of forecasts actually published before kickoff
+- **Team & match analysis** — **League tables** (standings, form, underlying xG), **Teams** (one
+  club with a season-on-season trajectory), **Records** (streaks, all-time honours) and
+  **Match xG** (timeline, shot map, shot log)
+- **AI research** — **Ask a question**, the built-in assistant (below), at parity with the pages
+
+Each page has its own URL (`/predictor`, `/market`, `/players`, …).
 
 Forecasts fit on a rolling multi-season window and re-fit as results land.
 
@@ -78,6 +80,8 @@ untouched 2021/22–2026/27 seasons fell +0.0132 → +0.0112 (41,664 matches, 18
 them better, Scotland worse), and +0.0216 → +0.0134 for clubs with under six games behind
 their rating. `scripts/forecast_experiment.py` reruns the measurement.
 
+Two more ideas were measured and rejected (Phase C, `scripts/experiments/phase_c/`): days of rest since each side's last league game, and a gradient-boosted model stacked on the forecasts. Over ~42,000 walk-forward matches in 14 leagues, rest moved the gap to the closing line by less than its standard error, and boosting made it worse in every league. Forecasts and the Scorecard now name the model configuration that produced them (e.g. `m-8af71e8`), derived from its settings.
+
 This realizes the original 12-week plan's full scope. Remaining ideas are optional
 extensions: Wyscout event data (a second, CC-BY event source) and richer visualizations.
 
@@ -85,7 +89,16 @@ The dashboard is also usable without the terminal: a **Home** page shows data st
 loads/refreshes data with buttons (scores, fixtures, a league's history, a StatsBomb
 player-data pack), and a built-in **Assistant** answers plain-English questions
 ("who's top of the Premier League?", "Arsenal vs Chelsea?", "how many goals did Messi
-score?") entirely offline — rule-based, no LLM, nothing leaves the machine.
+score?") entirely offline by default — rule-based, nothing leaves the machine.
+
+Optionally, an LLM can **explain** those answers (`soccer.intelligence`; OpenAI, DeepSeek or
+Gemini through their OpenAI-compatible endpoint, configured in `.env`). It never answers on its
+own: the assistant still routes the question and computes the answer locally, the LLM is sent
+only the question and that computed answer, and a rewrite that mentions any number the computed
+answer doesn't contain is thrown away (the computed answer is shown instead, and is always one
+click away). Questions the assistant can't answer are never sent. Usage is capped per month
+(`SOCCER_LLM_MONTHLY_TOKEN_CAP`) and shown on the chat page, with a cost estimate when you set
+the provider's prices. A switch on the chat page turns it off.
 
 The dashboard keeps a local usage log (page visits, data actions, which kind of question
 the assistant answered, and the text of questions it couldn't). `soccer usage` reports what
@@ -93,7 +106,8 @@ gets used and what never does, so features are kept or cut on evidence. It never
 machine; set `SOCCER_USAGE_TRACKING=false` to turn it off.
 
 Data stays current without the terminal. When the dashboard opens, anything stale is
-refreshed in the background — results and fixtures after a day, injury news after a day
+refreshed in the background — results (with the next round's bookmaker prices) and fixtures
+after a day, injury news after a day
 (with FPL enabled), squads after a week — and the Predictions page is pre-computed so its
 first visit is fast. Live scores refresh when you look at them, once they're 30 minutes
 old. Every page warns plainly if data is stale or a refresh failed, and adjusted forecasts
@@ -113,10 +127,17 @@ much. It fills only while real fixtures flow in (a football-data.org token).
 future-dated results) and runs in `soccer doctor` and the weekly review — so a data defect
 announces itself instead of waiting to be spotted on a page.
 
-On betting value: there is no free source of odds for *upcoming* matches, so rather than
-fake a live edge, `soccer value` measures a real one against history — betting the model's
-positive-EV picks at the closing 1X2 odds already in the football-data.co.uk files
-(Pinnacle's close preferred). On 2024/25 Premier League the model beats the base-rate
+On the market: football-data.co.uk publishes the next round's bookmaker prices a few days
+ahead (`fixtures.csv`), so upcoming fixtures and the Matchup tab show the bookmakers' line,
+margin removed, next to the model. The same files record each bookmaker's early line as well
+as its close, which allows a test that needs no betting record: when the model disagrees with
+the early line, does the close move toward the model? Measured over six seasons in six leagues
+(~1,000-1,700 disagreements each), it does so about half the time, which is a coin flip. The
+model also trails even the early line on log loss. So the Scorecard's **Line movement**
+section says plainly that the model's disagreements with the market are noise. `soccer value`
+separately measures betting the model's positive-EV picks at the closing 1X2 odds already in
+the files (Pinnacle's close where present; it stops in January 2026, after which the market
+average is used). On 2024/25 Premier League the model beats the base-rate
 baseline but **loses to the closing line on log loss** (≈0.99 vs ≈0.97), and flat-stake
 yields swing either side of zero with the model and warmup — i.e. noise, not edge. The
 dashboard's Scorecard shows the same comparison; it deliberately has no betting
@@ -150,7 +171,7 @@ soccer matches       # the ingested live centre, read from SQLite
 | `soccer ingest` | Fetch enabled sources → resolve → persist canonical match state |
 | `soccer matches` | Show ingested match state (add `--in-play`) |
 | `soccer live` | Ad-hoc live scores straight from TheSportsDB |
-| `soccer ingest-history` | Download historical results (football-data.co.uk) into DuckDB. `--new-leagues BRA,ARG` adds extra-country files (Brazil, ...) |
+| `soccer ingest-history` | Download historical results (football-data.co.uk) into DuckDB. `--new-leagues BRA,ARG` adds extra-country files (Brazil, ...); `--from-raw` re-parses every loaded slice from its stored CSV, offline |
 | `soccer table` | League table computed from historical results |
 | `soccer power-rankings` | Elo power rankings from historical results |
 | `soccer forecast` | Match forecast — outcome probabilities, expected goals, likely scores |
@@ -160,6 +181,7 @@ soccer matches       # the ingested live centre, read from SQLite
 | `soccer ingest-events` | Ingest StatsBomb open-data events — shots (xG) and full per-player stats. `--from-raw` re-parses snapshots offline. Proprietary EULA, opt-in |
 | `soccer xg` | Expected-goals summary for a match — team xG and top shooters |
 | `soccer players` | Player leaderboard — xG, non-penalty xG, goals, finishing (G-xG) |
+| `soccer probe-api-football` | Optional paid source: measure what your API-Football key covers (6 competitions × 10 endpoints, ~61 requests, quota-checked) and write `docs/api-football-coverage.md` |
 | `soccer dashboard` | Launch the read-only Streamlit dashboard |
 | `soccer serve` | Run the dashboard's refreshes unattended on a cadence (live scores, fixtures, current-season results, injury news and squads when stale, the forecast ledger, housekeeping) |
 | `soccer ledger` | The live track record: published pre-kickoff forecasts graded vs closing line and base rates, by model version |
@@ -205,7 +227,7 @@ free APIs / open datasets
         │
    SQLite live state (WAL) ── current score/status per canonical match, team news, refresh log
         │
-   DuckDB analytics ── historical results, shots, player stats, squads
+   DuckDB analytics ── historical results + early/closing odds, upcoming lines, shots, player stats, squads
         │
    models ── Poisson / Dixon-Coles, Elo, Monte Carlo, walk-forward evaluation
         │
@@ -217,7 +239,9 @@ free APIs / open datasets
 - `src/soccer/domain/` — name normalization, entity/match resolution, aliases, state,
   availability, data freshness, usage log
 - `src/soccer/ingest/` — mappers, pipeline, rate limiting, scheduler
-- `src/soccer/models/` — forecasting, simulation, evaluation, market comparison
+- `src/soccer/models/` — forecasting, simulation, evaluation
+- `src/soccer/market/` — odds as probabilities, early-to-close line movement vs the model
+- `src/soccer/intelligence/` — the optional LLM narrator: provider client, usage cap, number guard
 - `src/soccer/dashboard/` — pages, the assistant, refresh actions, background auto-refresh
 - `src/soccer/cli/` — the `soccer` command
 
@@ -249,7 +273,7 @@ partly because some sources' terms forbid redistributing their payloads.
 
 ```bash
 pip install -e ".[dashboard,dev]"
-pytest              # full suite (~40s)
+pytest              # full suite (~2 min)
 ruff check src tests
 ruff format src tests
 mypy src            # strict

@@ -18,7 +18,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar, cast
 
@@ -61,6 +61,7 @@ from soccer.storage.analytics_db import (
     AnalyticsDB,
     MatchLogRow,
     MatchRecord,
+    OddsLine,
     OddsRow,
     PlayerProfile,
     PlayerRow,
@@ -1082,6 +1083,29 @@ FORECAST_OPPONENT_ADJUST = True
 # (E0 25% played 8.62 -> 8.34, F1 7.95 -> 7.62, E2 10.59 -> 10.05). With 120 days pre-season
 # matches or beats the old model: E0 10.88, SP1 9.26, D1 9.66, F1 10.37, I1 9.47, E2 14.48.
 SEASON_PRESEASON_DECAY_DAYS = 120
+
+
+def forecast_model_version() -> str:
+    """A short, stable id for the live forecast model's configuration -- shown on the pages
+    and stored with every forecast-ledger row (cup forecasts use `cup_model_version`).
+
+    Derived from the settings above (not hand-maintained), so any change to them yields a new
+    id: a Scorecard result or a forecast can be tied to the exact model that produced it.
+    Measured-and-rejected features (Phase C: rest days, gradient-boosted stacking) never
+    entered this configuration -- see scripts/experiments/.
+    """
+    import hashlib
+
+    config = (
+        f"shots-poisson|seasons={FORECAST_SEASONS}|alpha={FORECAST_ALPHA}"
+        f"|shrink={FORECAST_SHRINKAGE}|decay={FORECAST_TIME_DECAY_DAYS}"
+        f"|market={FORECAST_MARKET_WEIGHT}|spread={FORECAST_SPREAD}"
+        f"|home_shift={FORECAST_HOME_SHIFT}|rho={FORECAST_RHO}"
+        f"|opp_adjust={FORECAST_OPPONENT_ADJUST}|preseason={SEASON_PRESEASON_DECAY_DAYS}"
+    )
+    return "m-" + hashlib.sha256(config.encode()).hexdigest()[:7]
+
+
 # Below this many matches in the fitting window, a team's goals-only Dixon-Coles fit (which
 # has no shrinkage of its own, unlike the shots blend above) is unreliable -- `simulate_season`
 # replays it hundreds of times, so one small-sample outlier compounds into a wildly overstated
@@ -2414,6 +2438,79 @@ def alias_audit(analytics_db: Path) -> tuple[list[str], list[str]]:
     return stale, shadowing
 
 
+BOOK_NAMES = {"PS": "Pinnacle", "Avg": "market average", "B365": "Bet365"}
+
+
+@dataclass(frozen=True)
+class MarketLine:
+    """A bookmaker's current pre-match line for an upcoming match, as probabilities."""
+
+    match_date: date
+    book: str  # display name: "Pinnacle", "market average", "Bet365"
+    probs: tuple[float, float, float]  # vig-free home / draw / away
+    margin: float  # the book's overround on this line
+    over25: float | None  # vig-free P(over 2.5 goals), when the line has a total
+    observed_at: datetime
+    opened: tuple[float, float, float]  # vig-free at the first observation
+    opened_at: datetime
+    observations: int
+
+    @property
+    def moved(self) -> bool:
+        return self.observations > 1 and self.opened != self.probs
+
+
+def _market_line(o: OddsLine) -> MarketLine:
+    from soccer.market.implied import implied_probabilities, overround
+
+    over = None
+    if o.over25_odds and o.under25_odds:
+        raw_o, raw_u = 1 / o.over25_odds, 1 / o.under25_odds
+        over = raw_o / (raw_o + raw_u)
+    return MarketLine(
+        match_date=o.match_date,
+        book=BOOK_NAMES.get(o.book, o.book),
+        probs=implied_probabilities(o.home_odds, o.draw_odds, o.away_odds),
+        margin=overround(o.home_odds, o.draw_odds, o.away_odds),
+        over25=over,
+        observed_at=o.observed_at,
+        opened=implied_probabilities(o.first_home_odds, o.first_draw_odds, o.first_away_odds),
+        opened_at=o.first_observed_at,
+        observations=o.observations,
+    )
+
+
+# A line is matched to a fixture only within this many days of its kickoff, so a rearranged
+# fixture or the reverse leg can't pick up the wrong match's price.
+MARKET_DATE_TOLERANCE_DAYS = 3
+
+
+def _upcoming_lines(adb: AnalyticsDB) -> dict[tuple[str, str, str], list[MarketLine]]:
+    """(division, home norm, away norm) -> upcoming lines, one per match date/book.
+
+    Starts a day back so a late kickoff on a UTC date boundary keeps its line.
+    """
+    since = datetime.now(UTC).date() - timedelta(days=1)
+    out: dict[tuple[str, str, str], list[MarketLine]] = {}
+    for o in adb.upcoming_odds(since):
+        out.setdefault((o.division, o.home_norm, o.away_norm), []).append(_market_line(o))
+    return out
+
+
+def _line_near(lines: list[MarketLine], day: date) -> MarketLine | None:
+    near = [m for m in lines if abs((m.match_date - day).days) <= MARKET_DATE_TOLERANCE_DAYS]
+    return min(near, key=lambda m: abs((m.match_date - day).days)) if near else None
+
+
+def market_line(analytics_db: Path, division: str, home: str, away: str) -> MarketLine | None:
+    """The current bookmaker line for the next meeting of these two clubs, if priced."""
+    if not Path(analytics_db).exists():
+        return None
+    with AnalyticsDB(analytics_db) as adb:
+        lines = _upcoming_lines(adb).get((division, normalize_name(home), normalize_name(away)), [])
+    return min(lines, key=lambda m: m.match_date) if lines else None
+
+
 @dataclass(frozen=True)
 class FixtureForecast:
     kickoff_utc: datetime
@@ -2430,6 +2527,8 @@ class FixtureForecast:
     home_norm: str | None = None
     away_norm: str | None = None
     """The model's normalized team names (football-data.co.uk spelling for leagues)."""
+    market: MarketLine | None = None
+    """The bookmakers' current line for this fixture, when football-data.co.uk prices it."""
 
 
 # Cup competitions forecast by the cross-league model, and its measured standing so every
@@ -2568,9 +2667,15 @@ def fixture_forecasts(
     def cup_resolve(name: str, ratings: dict[str, Any]) -> str | None:
         return match_team(name, ratings)
 
+    lines: dict[tuple[str, str, str], list[MarketLine]] = {}
+    if Path(analytics_db).exists():
+        with AnalyticsDB(analytics_db) as adb:
+            lines = _upcoming_lines(adb)
+
     out: list[FixtureForecast] = []
     for v in ups:
         slate = None
+        market = None
         home, away = v.home, v.away
         hn = an = None
         division = COMPETITION_TO_DIVISION.get(v.competition)
@@ -2609,6 +2714,7 @@ def fixture_forecasts(
                     home, away = names.get(hn, v.home), names.get(an, v.away)
                     lam, mu = model.expected_goals(hn, an)
                     slate = compute_markets(home, away, lam, mu, model.rho)
+                    market = _line_near(lines.get((division, hn, an), []), v.kickoff_utc.date())
         out.append(
             FixtureForecast(
                 v.kickoff_utc,
@@ -2616,6 +2722,7 @@ def fixture_forecasts(
                 home,
                 away,
                 slate,
+                market=market,
                 match_id=v.match_id,
                 division=division,
                 home_norm=hn if slate else None,
@@ -2638,19 +2745,15 @@ def _constants_digest(prefixes: tuple[str, ...], exclude: Collection[str] = ()) 
     return hashlib.sha256(repr(sorted(values.items())).encode()).hexdigest()[:8]
 
 
-def forecast_model_version(*, cup: bool = False) -> str:
-    """The model-version tag stored with every ledger row: a hash of the FORECAST_* settings
-    (league fixtures) or the CUP_* settings (the cross-league cup model). Re-tuning any of
-    them starts a new version, so the live record can be read per model."""
-    if cup:
-        return "cup-" + _constants_digest(("CUP_",), exclude={"CUP_MODEL_NOTE"})
-    return "league-" + _constants_digest(("FORECAST_",))
+def cup_model_version() -> str:
+    """The ledger's version tag for the cross-league cup model: a hash of its CUP_* settings."""
+    return "cup-" + _constants_digest(("CUP_",), exclude={"CUP_MODEL_NOTE"})
 
 
 def ledger_rows(forecasts: Sequence[FixtureForecast]) -> list[PublishedForecast]:
     """The ledger's record of a fixture list: one row per fixture that actually has a
     forecast (an unforecast fixture has nothing to grade)."""
-    league_version, cup_version = forecast_model_version(), forecast_model_version(cup=True)
+    league_version, cup_version = forecast_model_version(), cup_model_version()
     rows = []
     for f in forecasts:
         if f.slate is None:
