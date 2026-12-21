@@ -60,9 +60,9 @@ def run_checks(adb: AnalyticsDB, *, today: date | None = None) -> list[Finding]:
                 )
             )
 
-        teams = _team_games(adb, division, latest)
+        teams = adb.team_games(latest, division)
         if len(ordered) > 1:
-            previous = _team_games(adb, division, ordered[-2][0])
+            previous = adb.team_games(ordered[-2][0], division)
             if len(teams) > len(previous) + 2:
                 findings.append(
                     Finding(
@@ -73,20 +73,21 @@ def run_checks(adb: AnalyticsDB, *, today: date | None = None) -> list[Finding]:
                         "before -- a club may be split across two spellings",
                     )
                 )
-        counts = sorted(teams.values())
-        median = counts[len(counts) // 2] if counts else 0
-        if median >= 6:  # too early in a season to judge otherwise
-            thin = sorted(t for t, n in teams.items() if n < 0.5 * median)
-            if thin:
-                findings.append(
-                    Finding(
-                        WARNING,
-                        "thin team",
-                        division,
-                        f"{name} {latest}: {', '.join(thin)} played under half the median "
-                        f"({median}) -- a split name, or play-off sides",
-                    )
+        # Play-off sides from the division below are expected and kept out of the table
+        # (`AnalyticsDB.playoff_sides`); only a thin team playing all season is suspicious.
+        thin = sorted(adb.thin_teams(latest, division) - adb.playoff_sides(latest, division))
+        if thin:
+            counts = sorted(teams.values())
+            median = counts[len(counts) // 2]
+            findings.append(
+                Finding(
+                    WARNING,
+                    "thin team",
+                    division,
+                    f"{name} {latest}: {', '.join(thin)} played under half the median "
+                    f"({median}) through the season -- likely a club split across two spellings",
                 )
+            )
 
     for division, season, d, home, away, n in con.execute(
         "SELECT division, season, match_date, home, away, COUNT(*) FROM results "
@@ -201,15 +202,3 @@ def stale_refresh(live_db: LiveDB, *, now: datetime | None = None) -> list[Findi
             )
         ]
     return []
-
-
-def _team_games(adb: AnalyticsDB, division: str, season: str) -> dict[str, int]:
-    rows = adb._con.execute(
-        "SELECT team, COUNT(*) FROM ("
-        "  SELECT home_norm AS team FROM results WHERE division = ? AND season = ?"
-        "  UNION ALL"
-        "  SELECT away_norm FROM results WHERE division = ? AND season = ?"
-        ") GROUP BY team",
-        [division, season, division, season],
-    ).fetchall()
-    return {team: n for team, n in rows}

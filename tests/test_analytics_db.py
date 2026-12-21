@@ -136,6 +136,42 @@ class TestLeagueTable:
         assert adb.league_table("9999", "ZZ") == []
 
 
+def _double_round_robin(teams: list[str]) -> list[MatchResult]:
+    rows, day = [], 1
+    for i, h in enumerate(teams):
+        for a in teams[i + 1 :]:
+            rows += [result(h, a, 1, 0, day=day), result(a, h, 0, 0, day=day + 1)]
+            day += 2
+    return rows
+
+
+class TestPlayoffSides:
+    """A promotion/relegation play-off against a lower-division side is a real result but
+    not a league game (FIN 2026: PK-35 v Jaro; 67 such seasons across 11 leagues)."""
+
+    def test_a_late_two_game_side_is_left_out_of_the_table(self, adb: AnalyticsDB) -> None:
+        league = _double_round_robin(["A", "B", "C", "D"])  # 6 games each, days 1-24
+        playoff = [result("Lower", "D", 2, 0, day=28), result("D", "Lower", 0, 1, day=30)]
+        adb.load_results(league + playoff)
+        assert adb.playoff_sides("2526", "E0") == {"lower"}
+        table = adb.league_table("2526", "E0")
+        assert [r.team for r in table if r.team == "Lower"] == []
+        assert {r.team: r.played for r in table}["D"] == 6  # the play-off legs don't count
+
+    def test_a_split_spelling_playing_all_season_stays_visible(self, adb: AnalyticsDB) -> None:
+        league = _double_round_robin(["A", "B", "C", "D"])
+        league[0] = result("Ay", "B", 1, 0, day=1)  # two early games under another spelling
+        league[2] = result("Ay", "C", 1, 0, day=3)
+        adb.load_results(league)
+        assert adb.thin_teams("2526", "E0") == {"ay"}
+        assert adb.playoff_sides("2526", "E0") == set()
+        assert "Ay" in [r.team for r in adb.league_table("2526", "E0")]
+
+    def test_nothing_is_thin_early_in_a_season(self, adb: AnalyticsDB) -> None:
+        adb.load_results([result("A", "B", 1, 0, day=1), result("C", "D", 1, 0, day=2)])
+        assert adb.thin_teams("2526", "E0") == set()
+
+
 class TestInventory:
     def test_seasons_loaded(self, adb: AnalyticsDB) -> None:
         adb.load_results([result("A", "B", 1, 0, season="2526", division="E0")])
@@ -199,3 +235,19 @@ class TestSquads:
         )
         assert adb.squad_count() == 2
         assert adb.teams_with_squads() == 2
+
+
+def test_check_warns_on_a_split_spelling_but_not_on_a_playoff_side(adb: AnalyticsDB) -> None:
+    from soccer.storage.integrity import run_checks
+
+    league = _double_round_robin(["A", "B", "C", "D"])
+    playoff = [result("Lower", "D", 2, 0, day=28), result("D", "Lower", 0, 1, day=30)]
+    adb.load_results(league + playoff)
+    today = date(2026, 2, 1)
+    assert [f.check for f in run_checks(adb, today=today)] == []
+
+    league[0] = result("Ay", "B", 1, 0, day=1)
+    league[2] = result("Ay", "C", 1, 0, day=3)
+    adb.load_results(league + playoff)
+    thin = [f for f in run_checks(adb, today=today) if f.check == "thin team"]
+    assert len(thin) == 1 and "ay" in thin[0].detail and "lower" not in thin[0].detail

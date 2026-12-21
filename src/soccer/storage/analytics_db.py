@@ -277,6 +277,14 @@ def _profile_select(competition: str | None, season: str | None = None) -> tuple
 # the next open. 2: transliterate letters Unicode cannot decompose (ø, ß, ł, ...).
 NAMES_VERSION = 2
 
+# A team needs this many games at the season's median before "thin" (under half) means
+# anything; earlier in a season every count is small.
+THIN_MIN_MEDIAN = 6
+# A thin team whose first match comes after this share of the season's matches is a play-off
+# side, not a split name. Measured on every play-off in the data: 0.86-0.99 (IRL 2015/20/21/26,
+# FIN 2026).
+PLAYOFF_LATE_SHARE = 0.85
+
 
 @dataclass(frozen=True)
 class TableRow:
@@ -831,28 +839,90 @@ class AnalyticsDB:
             self._con.unregister("incoming")
         return len(results)
 
-    def league_table(self, season: str, division: str) -> list[TableRow]:
-        """Compute a standings table from results -- validates the data end to end."""
+    def team_games(self, season: str, division: str) -> dict[str, int]:
+        """Matches played per normalized team in one season of one division."""
         rows = self._con.execute(
-            """
+            "SELECT team, COUNT(*) FROM ("
+            "  SELECT home_norm AS team FROM results WHERE division = ? AND season = ?"
+            "  UNION ALL"
+            "  SELECT away_norm FROM results WHERE division = ? AND season = ?"
+            ") GROUP BY team",
+            [division, season, division, season],
+        ).fetchall()
+        return {team: n for team, n in rows}
+
+    def thin_teams(self, season: str, division: str) -> set[str]:
+        """Teams that played under half the season's median games (once that median is 6+):
+        a club split across two spellings, or a lower-division side in a play-off."""
+        teams = self.team_games(season, division)
+        counts = sorted(teams.values())
+        median = counts[len(counts) // 2] if counts else 0
+        if median < THIN_MIN_MEDIAN:
+            return set()
+        return {t for t, n in teams.items() if n < 0.5 * median}
+
+    def playoff_sides(self, season: str, division: str) -> set[str]:
+        """Thin teams whose first match came after PLAYOFF_LATE_SHARE of the season's matches:
+        promotion/relegation play-off opponents from the division below (FIN 2026 PK-35 v
+        Jaro, IRL 2026 UC Dublin v Drogheda). A split spelling plays all season instead."""
+        thin = self.thin_teams(season, division)
+        if not thin:
+            return set()
+        dates = [
+            r[0]
+            for r in self._con.execute(
+                "SELECT match_date FROM results WHERE season = ? AND division = ? "
+                "ORDER BY match_date",
+                [season, division],
+            ).fetchall()
+        ]
+        sides: set[str] = set()
+        for team in thin:
+            first = self._con.execute(
+                "SELECT MIN(match_date) FROM results WHERE season = ? AND division = ? "
+                "AND (home_norm = ? OR away_norm = ?)",
+                [season, division, team, team],
+            ).fetchone()
+            if first is None or first[0] is None:
+                continue
+            before = sum(d < first[0] for d in dates)
+            if before >= PLAYOFF_LATE_SHARE * len(dates):
+                sides.add(team)
+        return sides
+
+    def league_table(self, season: str, division: str) -> list[TableRow]:
+        """Compute a standings table from results -- validates the data end to end.
+
+        Play-off matches against a lower-division side (`playoff_sides`) are left out: they
+        are real results (ratings keep them) but not league games, and they added a 1-2 game
+        "PK-35" row to the bottom of the table and extra games to its opponent's row."""
+        excluded = sorted(self.playoff_sides(season, division))
+        skip = ""
+        if excluded:
+            marks = ", ".join("?" for _ in excluded)
+            skip = f" AND home_norm NOT IN ({marks}) AND away_norm NOT IN ({marks})"
+        where = f"season=? AND division=?{skip}"
+        params = [season, division, *excluded, *excluded]
+        rows = self._con.execute(
+            f"""
             WITH sides AS (
                 SELECT home AS team, fthg AS gf, ftag AS ga,
                        CASE WHEN fthg>ftag THEN 3 WHEN fthg=ftag THEN 1 ELSE 0 END AS pts,
                        (fthg>ftag)::INT AS w, (fthg=ftag)::INT AS d, (fthg<ftag)::INT AS l
-                FROM results WHERE season=? AND division=?
+                FROM results WHERE {where}
                 UNION ALL
                 SELECT away AS team, ftag AS gf, fthg AS ga,
                        CASE WHEN ftag>fthg THEN 3 WHEN ftag=fthg THEN 1 ELSE 0 END AS pts,
                        (ftag>fthg)::INT AS w, (ftag=fthg)::INT AS d, (ftag<fthg)::INT AS l
-                FROM results WHERE season=? AND division=?
+                FROM results WHERE {where}
             )
             SELECT team, COUNT(*) AS played, SUM(w) AS won, SUM(d) AS drawn,
                    SUM(l) AS lost, SUM(gf) AS gf, SUM(ga) AS ga,
                    SUM(gf)-SUM(ga) AS gd, SUM(pts) AS pts
             FROM sides GROUP BY team
             ORDER BY pts DESC, gd DESC, gf DESC, team
-            """,
-            [season, division, season, division],
+            """,  # only "?" placeholders are interpolated above
+            params + params,
         ).fetchall()
 
         return [
