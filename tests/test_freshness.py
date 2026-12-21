@@ -242,6 +242,39 @@ class TestBehindFixtures:
         assert [(f.division, f.check) for f in late] == [("UCL", "behind")]
         assert early == []  # inside the grace period: the source may simply not have it yet
 
+    def test_spelling_variants_of_one_competition_are_reported_once(self, tmp_path) -> None:
+        # Brazil was listed twice (2026-11-30 → 12-07): "Série A" and "Serie A" both map to BRA
+        # and normalize to the same competition, so each counted the same 40 fixtures.
+        from soccer.domain.match_state import MatchStatus
+        from soccer.storage.analytics_db import AnalyticsDB
+        from soccer.storage.integrity import behind_fixtures
+        from tests.test_dashboard_data import add_match
+
+        settings = _settings(tmp_path)
+        seed_results(settings.analytics_db, division="BRA", teams=["Flamengo", "Santos"])
+        with AnalyticsDB(settings.analytics_db) as adb:
+            latest = adb.latest_result_date("BRA")
+        assert latest is not None
+        db = LiveDB(settings.live_db)
+        kickoff = datetime.combine(latest + timedelta(days=30), datetime.min.time(), UTC)
+        add_match(
+            db,
+            match_id="1",
+            home="Flamengo",
+            away="Santos",
+            competition="Campeonato Brasileiro Série A",
+            status=MatchStatus.FINISHED,
+            observed_at=kickoff,
+        )
+        competitions = {
+            "Campeonato Brasileiro Série A": "BRA",
+            "Campeonato Brasileiro Serie A": "BRA",
+        }
+        with AnalyticsDB(settings.analytics_db) as adb:
+            findings = behind_fixtures(adb, db, competitions, now=kickoff + timedelta(days=10))
+        db.close()
+        assert [(f.division, f.check) for f in findings] == [("BRA", "behind")]
+
 
 @pytest.fixture
 def fresh_autorefresh(monkeypatch):
@@ -585,7 +618,11 @@ class TestWarmCaches:
             RefreshLog(db).mark(RESULTS, ok=True, message="fresh")
         warmed = threading.Event()
         monkeypatch.setattr(autorefresh, "_warmed", False)
-        monkeypatch.setattr(autorefresh, "warm_caches", lambda _s: warmed.set())
+        # Count only this test's warm-ups: a background refresh left running by an earlier
+        # test also ends in warm_caches, and in CI one finished mid-test and set the event.
+        monkeypatch.setattr(
+            autorefresh, "warm_caches", lambda s: warmed.set() if s is settings else None
+        )
         assert not autorefresh.start_if_stale(settings)  # nothing stale to refresh...
         assert warmed.wait(5)  # ...but the cold caches still get warmed
         warmed.clear()
@@ -633,3 +670,46 @@ class TestHeadlineGapOrLag:
         db = self._db(tmp_path, [datetime(2026, 10, 11, 14, tzinfo=UTC)])  # kicked off 1h ago
         fresh = freshness(db, date(2026, 10, 10), headline_through=date(2026, 10, 5), now=now)
         assert fresh.headline_missing == 0
+
+
+class TestStaleRefresh:
+    """`soccer check` warns when the scheduled refresh stops succeeding (2026-12-21: the job
+    crashed on import, wrote nothing to refresh_log, and every check still passed)."""
+
+    def _db(self, tmp_path) -> LiveDB:
+        return LiveDB(_settings(tmp_path).live_db)
+
+    def test_never_refreshed_is_silent(self, tmp_path) -> None:
+        from soccer.storage.integrity import stale_refresh
+
+        db = self._db(tmp_path)
+        assert stale_refresh(db, now=NOW) == []
+        db.close()
+
+    def test_a_recent_success_is_silent(self, tmp_path) -> None:
+        from soccer.storage.integrity import stale_refresh
+
+        db = self._db(tmp_path)
+        RefreshLog(db).mark(RESULTS, ok=True, at=NOW - timedelta(hours=13))
+        assert stale_refresh(db, now=NOW) == []
+        db.close()
+
+    def test_an_old_success_is_overdue(self, tmp_path) -> None:
+        from soccer.storage.integrity import REFRESH_OVERDUE_AFTER, stale_refresh
+
+        db = self._db(tmp_path)
+        RefreshLog(db).mark(RESULTS, ok=True, at=NOW - REFRESH_OVERDUE_AFTER - timedelta(hours=1))
+        findings = stale_refresh(db, now=NOW)
+        db.close()
+        assert [f.check for f in findings] == ["refresh overdue"]
+        assert "37 h" in findings[0].detail
+
+    def test_a_failed_latest_run_is_reported_with_its_message(self, tmp_path) -> None:
+        from soccer.storage.integrity import stale_refresh
+
+        db = self._db(tmp_path)
+        RefreshLog(db).mark(RESULTS, ok=False, message="ConnectError: offline", at=NOW)
+        findings = stale_refresh(db, now=NOW)
+        db.close()
+        assert [f.check for f in findings] == ["refresh failed"]
+        assert "ConnectError: offline" in findings[0].detail

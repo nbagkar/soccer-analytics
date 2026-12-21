@@ -22,7 +22,7 @@ from datetime import UTC, date, timedelta
 from typing import Any
 
 from soccer.ingest.quota import QuotaExhaustedError
-from soccer.sources.api_football import ApiFootball, ApiFootballError
+from soccer.sources.api_football import ApiFootball, ApiFootballError, ApiFootballNetworkError
 from soccer.sources.registry import SourceId
 from soccer.storage.analytics_db import AnalyticsDB, TeamMatchXg
 
@@ -49,6 +49,8 @@ class BackfillResult:
     bridged: int  # rows whose both club names matched the results table
     requests: int  # spent this run (cached reads are free)
     stopped_for_quota: bool
+    network_error: str | None = None
+    """Set when the run stopped because the network was unavailable."""
 
     @property
     def complete(self) -> bool:
@@ -57,6 +59,8 @@ class BackfillResult:
     def summary(self) -> str:
         state = "complete" if self.complete else "in progress"
         why = " (stopped: daily budget for jobs used up)" if self.stopped_for_quota else ""
+        if self.network_error:
+            why = " (stopped: network unavailable; the next run resumes)"
         return (
             f"{self.division} {self.season}: {self.stored}/{self.finished} matches stored, "
             f"{self.with_xg} with xG, {self.bridged} matched to results; {self.requests} "
@@ -101,6 +105,7 @@ def backfill_team_xg(
     season = season_code(api_season)
     requests = 0
     stopped = False
+    network: str | None = None
 
     listing = api.get(
         "/fixtures",
@@ -135,6 +140,9 @@ def backfill_team_xg(
             )
         except QuotaExhaustedError:
             stopped = True
+            break
+        except ApiFootballNetworkError as exc:
+            network = str(exc)  # offline or asleep: stop now, the next run resumes here
             break
         except ApiFootballError:
             requests += 1
@@ -175,6 +183,7 @@ def backfill_team_xg(
         bridged=sum(1 for r in rows if r.home_norm and r.away_norm),
         requests=requests,
         stopped_for_quota=stopped,
+        network_error=network,
     )
 
 
@@ -192,6 +201,8 @@ def run_backfill_plan(api: ApiFootball, adb: AnalyticsDB) -> str:
             )
         except QuotaExhaustedError as exc:
             return f"team xG backfill waiting for tomorrow's budget ({exc})"
+        except ApiFootballNetworkError as exc:
+            return f"team xG backfill paused: network unavailable ({exc})"
         if not result.complete:
             return result.summary()
     return "team xG backfill: every planned season is complete"

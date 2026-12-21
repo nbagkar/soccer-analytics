@@ -118,3 +118,39 @@ def test_resumes_without_respending_and_stops_at_the_budget(tmp_path: Path) -> N
     assert second.complete and second.requests == 1
     assert sum("/fixtures?" in c for c in calls) == 1
     assert sum("fixture=" in c for c in calls) == 3  # each match exactly once
+
+
+def test_a_network_failure_stops_cleanly_keeps_progress_and_spends_nothing(tmp_path: Path) -> None:
+    # The Mac went to sleep mid-run (2026-11-17): DNS failed on the next request. The run must
+    # keep what it stored, stop without raising, and not count the request that never left.
+    calls: list[str] = []
+    ok_handler = handler(calls)
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("fixture") == "2":
+            raise httpx.ConnectError("[Errno 8] nodename nor servname provided")
+        return ok_handler(request)
+
+    api = make(tmp_path, flaky)
+    with seeded(tmp_path) as adb:
+        result = backfill_team_xg(api, adb, league_id=39, api_season=2024, division="E0")
+    assert result.network_error and "ConnectError" in result.network_error
+    assert result.stored == 1 and not result.complete  # fixture 3 (earliest) stored first
+    assert "network unavailable" in result.summary()
+    assert api.ledger.status().used == 2  # list + fixture 3; the failed one isn't counted
+
+
+def test_network_error_on_the_first_request_is_a_source_error(tmp_path: Path) -> None:
+    import pytest
+
+    from soccer.sources.api_football import ApiFootballNetworkError
+    from soccer.sources.errors import SourceUnavailableError
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline")
+
+    api = make(tmp_path, offline)
+    with pytest.raises(ApiFootballNetworkError) as info:
+        api.get("/status")
+    assert isinstance(info.value, SourceUnavailableError)
+    assert api.ledger.status().used == 0

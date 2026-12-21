@@ -60,9 +60,9 @@ def run_checks(adb: AnalyticsDB, *, today: date | None = None) -> list[Finding]:
                 )
             )
 
-        teams = _team_games(adb, division, latest)
+        teams = adb.team_games(latest, division)
         if len(ordered) > 1:
-            previous = _team_games(adb, division, ordered[-2][0])
+            previous = adb.team_games(ordered[-2][0], division)
             if len(teams) > len(previous) + 2:
                 findings.append(
                     Finding(
@@ -73,20 +73,21 @@ def run_checks(adb: AnalyticsDB, *, today: date | None = None) -> list[Finding]:
                         "before -- a club may be split across two spellings",
                     )
                 )
-        counts = sorted(teams.values())
-        median = counts[len(counts) // 2] if counts else 0
-        if median >= 6:  # too early in a season to judge otherwise
-            thin = sorted(t for t, n in teams.items() if n < 0.5 * median)
-            if thin:
-                findings.append(
-                    Finding(
-                        WARNING,
-                        "thin team",
-                        division,
-                        f"{name} {latest}: {', '.join(thin)} played under half the median "
-                        f"({median}) -- a split name, or play-off sides",
-                    )
+        # Play-off sides from the division below are expected and kept out of the table
+        # (`AnalyticsDB.playoff_sides`); only a thin team playing all season is suspicious.
+        thin = sorted(adb.thin_teams(latest, division) - adb.playoff_sides(latest, division))
+        if thin:
+            counts = sorted(teams.values())
+            median = counts[len(counts) // 2]
+            findings.append(
+                Finding(
+                    WARNING,
+                    "thin team",
+                    division,
+                    f"{name} {latest}: {', '.join(thin)} played under half the median "
+                    f"({median}) through the season -- likely a club split across two spellings",
                 )
+            )
 
     for division, season, d, home, away, n in con.execute(
         "SELECT division, season, match_date, home, away, COUNT(*) FROM results "
@@ -131,10 +132,18 @@ def behind_fixtures(
     while every other check passed.
     """
     from soccer.domain.freshness import played_since
+    from soccer.domain.names import normalize_name
 
     now = now or datetime.now(UTC)
     findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
     for competition, division in sorted(competitions.items(), key=lambda kv: kv[1]):
+        # Spelling variants of one competition ("Série A" / "Serie A") normalize to the same
+        # name and count the same fixtures: report them once, not once per spelling.
+        key = (division, normalize_name(competition))
+        if key in seen:
+            continue
+        seen.add(key)
         latest = adb.latest_result_date(division)
         if latest is None:
             continue  # not loaded: nothing to be behind
@@ -152,13 +161,44 @@ def behind_fixtures(
     return findings
 
 
-def _team_games(adb: AnalyticsDB, division: str, season: str) -> dict[str, int]:
-    rows = adb._con.execute(
-        "SELECT team, COUNT(*) FROM ("
-        "  SELECT home_norm AS team FROM results WHERE division = ? AND season = ?"
-        "  UNION ALL"
-        "  SELECT away_norm FROM results WHERE division = ? AND season = ?"
-        ") GROUP BY team",
-        [division, season, division, season],
-    ).fetchall()
-    return {team: n for team, n in rows}
+# Twice-daily scheduled refreshes (scripts/launchd_serve.sh) leave at most ~12 h between
+# successful runs; 36 h tolerates a missed slot or two (Mac asleep, offline) but not a dead job.
+REFRESH_OVERDUE_AFTER = timedelta(hours=36)
+
+
+def stale_refresh(live_db: LiveDB, *, now: datetime | None = None) -> list[Finding]:
+    """A results refresh that has stopped succeeding.
+
+    A crash before the job starts (on 2026-12-21 the venv's x86_64 wheels stopped loading on
+    an arm64 Mac) writes nothing to refresh_log, so the last row still says ok=1 and every
+    data check passes. The age of that last success is the only trace such a crash leaves.
+    """
+    from soccer.domain.freshness import RESULTS, RefreshLog
+
+    now = now or datetime.now(UTC)
+    run = RefreshLog(live_db).last(RESULTS)
+    if run is None:
+        return []  # never refreshed through the log (a fresh install): nothing to compare
+    if not run.ok:
+        return [
+            Finding(
+                WARNING,
+                "refresh failed",
+                "",
+                f"The latest results refresh ({run.ran_at:%Y-%m-%d %H:%M} UTC) failed: "
+                f"{run.message or 'no message'}",
+            )
+        ]
+    age = now - run.ran_at
+    if age > REFRESH_OVERDUE_AFTER:
+        return [
+            Finding(
+                WARNING,
+                "refresh overdue",
+                "",
+                f"No results refresh has succeeded for {age.total_seconds() / 3600:.0f} h "
+                f"(last {run.ran_at:%Y-%m-%d %H:%M} UTC) -- is the scheduled job running? "
+                "See data/logs/serve.log",
+            )
+        ]
+    return []

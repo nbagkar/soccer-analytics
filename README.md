@@ -112,7 +112,10 @@ after a day, injury news after a day
 first visit is fast. Live scores refresh when you look at them, once they're 30 minutes
 old. Every page warns plainly if data is stale or a refresh failed, and adjusted forecasts
 show the date of the team news they use. **Home → Keep it current** does the same on
-demand, and `soccer serve` runs the very same refreshes unattended.
+demand, and `soccer serve` runs the very same refreshes unattended. On a Mac,
+`scripts/launchd_serve.sh install` runs `soccer serve --once` at 07:15 and 19:15 through
+launchd (log: `data/logs/serve.log`), so the data stays current even when the dashboard
+goes unopened for weeks.
 
 Backtests are re-enactments, so the app also keeps a **forecast ledger**: every time the
 upcoming fixtures are forecast (the Predictions page, its background warm-up, `soccer serve`),
