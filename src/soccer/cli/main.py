@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 from rich.console import Console
@@ -34,6 +35,10 @@ from soccer.sources.thesportsdb import ATTRIBUTION, LiveResult, TheSportsDB
 from soccer.storage.analytics_db import AnalyticsDB, OddsRow, ResultRow
 from soccer.storage.live_db import LiveDB
 from soccer.storage.raw import RawStore
+
+if TYPE_CHECKING:
+    from soccer.config import Settings
+    from soccer.storage.integrity import Finding
 
 app = typer.Typer(
     name="soccer",
@@ -142,10 +147,9 @@ def doctor() -> None:
         )
 
     if settings.analytics_db.exists():
-        from soccer.storage.integrity import ERROR, run_checks
+        from soccer.storage.integrity import ERROR
 
-        with AnalyticsDB(settings.analytics_db) as adb:
-            findings = run_checks(adb)
+        findings = _data_findings(settings)
         errors = sum(f.level == ERROR for f in findings)
         warnings = len(findings) - errors
         style = "red" if errors else "yellow" if warnings else "green"
@@ -160,24 +164,34 @@ def doctor() -> None:
     console.print()
 
 
+def _data_findings(settings: Settings) -> list[Finding]:
+    """Every data check, shared by `doctor` (the count) and `check` (the details), so the two
+    can't disagree. They did: on 2026-12-07 `doctor` said 2 warnings while `check` said 13,
+    because only `check` added the fixture-list staleness checks."""
+    from soccer.dashboard.data import RESULTS_COMPETITIONS
+    from soccer.storage.integrity import behind_fixtures, run_checks
+
+    with AnalyticsDB(settings.analytics_db) as adb:
+        findings = run_checks(adb)
+        if settings.live_db.exists():
+            with LiveDB(settings.live_db) as db:
+                findings += behind_fixtures(adb, db, RESULTS_COMPETITIONS)
+    return findings
+
+
 @app.command()
 def check() -> None:
     """Self-check the loaded data: season ordering, duplicates, split club names, and more.
 
     Exits non-zero on any error, so it can gate a script or scheduled job.
     """
-    from soccer.dashboard.data import RESULTS_COMPETITIONS
-    from soccer.storage.integrity import ERROR, behind_fixtures, run_checks
+    from soccer.storage.integrity import ERROR
 
     settings = get_settings()
     if not settings.analytics_db.exists():
         console.print("[yellow]No analytics data yet.[/yellow] Nothing to check.")
         raise typer.Exit(code=1)
-    with AnalyticsDB(settings.analytics_db) as adb:
-        findings = run_checks(adb)
-        if settings.live_db.exists():
-            with LiveDB(settings.live_db) as db:
-                findings += behind_fixtures(adb, db, RESULTS_COMPETITIONS)
+    findings = _data_findings(settings)
     if not findings:
         console.print("[green]All data checks passed.[/green]")
         return

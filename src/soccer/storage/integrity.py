@@ -131,10 +131,18 @@ def behind_fixtures(
     while every other check passed.
     """
     from soccer.domain.freshness import played_since
+    from soccer.domain.names import normalize_name
 
     now = now or datetime.now(UTC)
     findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
     for competition, division in sorted(competitions.items(), key=lambda kv: kv[1]):
+        # Spelling variants of one competition ("Série A" / "Serie A") normalize to the same
+        # name and count the same fixtures: report them once, not once per spelling.
+        key = (division, normalize_name(competition))
+        if key in seen:
+            continue
+        seen.add(key)
         latest = adb.latest_result_date(division)
         if latest is None:
             continue  # not loaded: nothing to be behind

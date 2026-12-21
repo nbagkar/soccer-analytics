@@ -242,6 +242,39 @@ class TestBehindFixtures:
         assert [(f.division, f.check) for f in late] == [("UCL", "behind")]
         assert early == []  # inside the grace period: the source may simply not have it yet
 
+    def test_spelling_variants_of_one_competition_are_reported_once(self, tmp_path) -> None:
+        # Brazil was listed twice (2026-11-30 → 12-07): "Série A" and "Serie A" both map to BRA
+        # and normalize to the same competition, so each counted the same 40 fixtures.
+        from soccer.domain.match_state import MatchStatus
+        from soccer.storage.analytics_db import AnalyticsDB
+        from soccer.storage.integrity import behind_fixtures
+        from tests.test_dashboard_data import add_match
+
+        settings = _settings(tmp_path)
+        seed_results(settings.analytics_db, division="BRA", teams=["Flamengo", "Santos"])
+        with AnalyticsDB(settings.analytics_db) as adb:
+            latest = adb.latest_result_date("BRA")
+        assert latest is not None
+        db = LiveDB(settings.live_db)
+        kickoff = datetime.combine(latest + timedelta(days=30), datetime.min.time(), UTC)
+        add_match(
+            db,
+            match_id="1",
+            home="Flamengo",
+            away="Santos",
+            competition="Campeonato Brasileiro Série A",
+            status=MatchStatus.FINISHED,
+            observed_at=kickoff,
+        )
+        competitions = {
+            "Campeonato Brasileiro Série A": "BRA",
+            "Campeonato Brasileiro Serie A": "BRA",
+        }
+        with AnalyticsDB(settings.analytics_db) as adb:
+            findings = behind_fixtures(adb, db, competitions, now=kickoff + timedelta(days=10))
+        db.close()
+        assert [(f.division, f.check) for f in findings] == [("BRA", "behind")]
+
 
 @pytest.fixture
 def fresh_autorefresh(monkeypatch):
