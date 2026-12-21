@@ -618,7 +618,11 @@ class TestWarmCaches:
             RefreshLog(db).mark(RESULTS, ok=True, message="fresh")
         warmed = threading.Event()
         monkeypatch.setattr(autorefresh, "_warmed", False)
-        monkeypatch.setattr(autorefresh, "warm_caches", lambda _s: warmed.set())
+        # Count only this test's warm-ups: a background refresh left running by an earlier
+        # test also ends in warm_caches, and in CI one finished mid-test and set the event.
+        monkeypatch.setattr(
+            autorefresh, "warm_caches", lambda s: warmed.set() if s is settings else None
+        )
         assert not autorefresh.start_if_stale(settings)  # nothing stale to refresh...
         assert warmed.wait(5)  # ...but the cold caches still get warmed
         warmed.clear()
