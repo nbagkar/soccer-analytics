@@ -81,6 +81,10 @@ class ApiFootballError(SourceUnavailableError):
         return "rateLimit" in self.kinds or self.status_code == 429
 
 
+class ApiFootballNetworkError(SourceUnavailableError):
+    """The request never reached API-Football (offline, DNS failure, timeout)."""
+
+
 def _error_values(errors: Any) -> list[Any]:
     if isinstance(errors, dict):
         return list(errors.values())
@@ -202,7 +206,14 @@ class ApiFootball:
         if counts:
             self._ledger.check(use_reserve=use_reserve)
         self._pace()
-        response = self._client.get(f"{BASE_URL}{endpoint}", params=params, headers=self._headers)
+        try:
+            response = self._client.get(
+                f"{BASE_URL}{endpoint}", params=params, headers=self._headers
+            )
+        except httpx.TransportError as exc:
+            # Never reached the server (DNS, offline, timeout): not counted against the quota,
+            # and reported as the source being unavailable rather than as a crash.
+            raise ApiFootballNetworkError(f"{endpoint}: {type(exc).__name__}: {exc}") from exc
         if counts:
             self._ledger.record(
                 server_remaining=_int_header(response.headers, "x-ratelimit-requests-remaining"),

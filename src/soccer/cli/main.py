@@ -695,6 +695,12 @@ def backfill_xg(
     except QuotaExhaustedError as exc:
         console.print(f"[yellow]Nothing spent: {exc}[/yellow]")
         return
+    except SourceUnavailableError as exc:
+        # Offline when the schedule fired (e.g. the Mac asleep): not a failure of the job.
+        console.print(
+            f"[yellow]Network unavailable, nothing fetched; next run resumes: {exc}[/yellow]"
+        )
+        return
     console.print(result.summary())
 
 
