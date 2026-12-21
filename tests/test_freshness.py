@@ -666,3 +666,46 @@ class TestHeadlineGapOrLag:
         db = self._db(tmp_path, [datetime(2026, 10, 11, 14, tzinfo=UTC)])  # kicked off 1h ago
         fresh = freshness(db, date(2026, 10, 10), headline_through=date(2026, 10, 5), now=now)
         assert fresh.headline_missing == 0
+
+
+class TestStaleRefresh:
+    """`soccer check` warns when the scheduled refresh stops succeeding (2026-12-21: the job
+    crashed on import, wrote nothing to refresh_log, and every check still passed)."""
+
+    def _db(self, tmp_path) -> LiveDB:
+        return LiveDB(_settings(tmp_path).live_db)
+
+    def test_never_refreshed_is_silent(self, tmp_path) -> None:
+        from soccer.storage.integrity import stale_refresh
+
+        db = self._db(tmp_path)
+        assert stale_refresh(db, now=NOW) == []
+        db.close()
+
+    def test_a_recent_success_is_silent(self, tmp_path) -> None:
+        from soccer.storage.integrity import stale_refresh
+
+        db = self._db(tmp_path)
+        RefreshLog(db).mark(RESULTS, ok=True, at=NOW - timedelta(hours=13))
+        assert stale_refresh(db, now=NOW) == []
+        db.close()
+
+    def test_an_old_success_is_overdue(self, tmp_path) -> None:
+        from soccer.storage.integrity import REFRESH_OVERDUE_AFTER, stale_refresh
+
+        db = self._db(tmp_path)
+        RefreshLog(db).mark(RESULTS, ok=True, at=NOW - REFRESH_OVERDUE_AFTER - timedelta(hours=1))
+        findings = stale_refresh(db, now=NOW)
+        db.close()
+        assert [f.check for f in findings] == ["refresh overdue"]
+        assert "37 h" in findings[0].detail
+
+    def test_a_failed_latest_run_is_reported_with_its_message(self, tmp_path) -> None:
+        from soccer.storage.integrity import stale_refresh
+
+        db = self._db(tmp_path)
+        RefreshLog(db).mark(RESULTS, ok=False, message="ConnectError: offline", at=NOW)
+        findings = stale_refresh(db, now=NOW)
+        db.close()
+        assert [f.check for f in findings] == ["refresh failed"]
+        assert "ConnectError: offline" in findings[0].detail

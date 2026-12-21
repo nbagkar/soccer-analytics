@@ -160,6 +160,49 @@ def behind_fixtures(
     return findings
 
 
+# Twice-daily scheduled refreshes (scripts/launchd_serve.sh) leave at most ~12 h between
+# successful runs; 36 h tolerates a missed slot or two (Mac asleep, offline) but not a dead job.
+REFRESH_OVERDUE_AFTER = timedelta(hours=36)
+
+
+def stale_refresh(live_db: LiveDB, *, now: datetime | None = None) -> list[Finding]:
+    """A results refresh that has stopped succeeding.
+
+    A crash before the job starts (on 2026-12-21 the venv's x86_64 wheels stopped loading on
+    an arm64 Mac) writes nothing to refresh_log, so the last row still says ok=1 and every
+    data check passes. The age of that last success is the only trace such a crash leaves.
+    """
+    from soccer.domain.freshness import RESULTS, RefreshLog
+
+    now = now or datetime.now(UTC)
+    run = RefreshLog(live_db).last(RESULTS)
+    if run is None:
+        return []  # never refreshed through the log (a fresh install): nothing to compare
+    if not run.ok:
+        return [
+            Finding(
+                WARNING,
+                "refresh failed",
+                "",
+                f"The latest results refresh ({run.ran_at:%Y-%m-%d %H:%M} UTC) failed: "
+                f"{run.message or 'no message'}",
+            )
+        ]
+    age = now - run.ran_at
+    if age > REFRESH_OVERDUE_AFTER:
+        return [
+            Finding(
+                WARNING,
+                "refresh overdue",
+                "",
+                f"No results refresh has succeeded for {age.total_seconds() / 3600:.0f} h "
+                f"(last {run.ran_at:%Y-%m-%d %H:%M} UTC) -- is the scheduled job running? "
+                "See data/logs/serve.log",
+            )
+        ]
+    return []
+
+
 def _team_games(adb: AnalyticsDB, division: str, season: str) -> dict[str, int]:
     rows = adb._con.execute(
         "SELECT team, COUNT(*) FROM ("

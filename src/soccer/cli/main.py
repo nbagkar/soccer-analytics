@@ -169,13 +169,14 @@ def _data_findings(settings: Settings) -> list[Finding]:
     can't disagree. They did: on 2026-12-07 `doctor` said 2 warnings while `check` said 13,
     because only `check` added the fixture-list staleness checks."""
     from soccer.dashboard.data import RESULTS_COMPETITIONS
-    from soccer.storage.integrity import behind_fixtures, run_checks
+    from soccer.storage.integrity import behind_fixtures, run_checks, stale_refresh
 
     with AnalyticsDB(settings.analytics_db) as adb:
         findings = run_checks(adb)
         if settings.live_db.exists():
             with LiveDB(settings.live_db) as db:
                 findings += behind_fixtures(adb, db, RESULTS_COMPETITIONS)
+                findings += stale_refresh(db)
     return findings
 
 

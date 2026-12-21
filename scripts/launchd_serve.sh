@@ -10,8 +10,11 @@
 #   scripts/launchd_serve.sh install     write the agent and load it
 #   scripts/launchd_serve.sh uninstall   unload and remove it
 #   scripts/launchd_serve.sh status      is it loaded, and the log's tail
+#   scripts/launchd_serve.sh run         one dated run (what the agent calls)
 #
-# Log: data/logs/serve.log. $0: about 25 s of free downloads per run.
+# Log: data/logs/serve.log. Each run is bracketed by a UTC-dated start line and an `exit=N`
+# line, so a crash before the job writes anything (2026-12-21: the venv's x86_64 wheels
+# stopped loading on an arm64 Mac) is dated and visible, not one bare traceback. $0: about 25 s of free downloads per run.
 set -euo pipefail
 
 LABEL="com.soccer-analytics.serve"
@@ -32,9 +35,9 @@ install() {
 	<string>$LABEL</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$REPO/.venv/bin/soccer</string>
-		<string>serve</string>
-		<string>--once</string>
+		<string>/bin/bash</string>
+		<string>$REPO/scripts/launchd_serve.sh</string>
+		<string>run</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
@@ -67,6 +70,15 @@ uninstall() {
   echo "Removed $LABEL."
 }
 
+run() {
+  cd "$REPO"
+  echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') serve --once ($(uname -m)) ==="
+  local code=0
+  "$REPO/.venv/bin/soccer" serve --once || code=$?
+  echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') exit=$code ==="
+  return "$code"
+}
+
 status() {
   launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep -E "state|last exit code|runs" || echo "$LABEL is not loaded."
   [[ -f "$LOG" ]] && tail -n 15 "$LOG"
@@ -76,5 +88,6 @@ case "${1:-}" in
   install) install ;;
   uninstall) uninstall ;;
   status) status ;;
-  *) echo "usage: $0 install|uninstall|status" >&2; exit 2 ;;
+  run) run ;;
+  *) echo "usage: $0 install|uninstall|status|run" >&2; exit 2 ;;
 esac
