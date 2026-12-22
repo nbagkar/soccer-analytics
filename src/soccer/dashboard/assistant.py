@@ -1962,7 +1962,7 @@ def _intent_defence(q: str, analytics_db: Path, live_db: Path | None) -> Reply |
         if division is None:
             return None
         table = adb.league_table(season, division)
-        outcomes = adb.outcomes_for(season, division)
+        outcomes = adb.outcomes_for(season, division, league_only=True)
     if not table:
         return None
     venue_m = re.search(r"\b(home|away)\b", q)
@@ -2063,7 +2063,7 @@ def _venue_record(q: str, venue: str, analytics_db: Path) -> Reply | None:
         display, division, season = named[0]
         seasons = [s for s, d, _n in adb.seasons_loaded() if d == division]
         season = _resolve_season(q, seasons) or season
-        outcomes = adb.outcomes_for(season, division)
+        outcomes = adb.outcomes_for(season, division, league_only=True)
     st = _team_stats(outcomes, venue).get(_norm(display))
     if st is None:
         return None

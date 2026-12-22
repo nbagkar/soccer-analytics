@@ -694,7 +694,9 @@ def _html_table(rows: list[dict[str, Any]]) -> str:
         cells = "".join(f'<td style="padding:3px 12px 3px 0">{v}</td>' for v in row.values())
         body += f'<tr style="border-top:1px solid #33333322">{cells}</tr>'
     return (
+        '<div style="overflow-x:auto">'  # a wide table scrolls instead of running off the page
         f'<table style="width:100%;border-collapse:collapse;font-size:0.9rem">{head}{body}</table>'
+        "</div>"
     )
 
 
@@ -1187,12 +1189,17 @@ def _render_title_odds(contenders: list[TeamProjection], names: dict[str, str]) 
         }
     )
     base = alt.Chart(frame.to_pandas()).encode(
-        x=alt.X("pct:Q", axis=alt.Axis(title="title %", grid=False)),
+        x=alt.X(
+            "pct:Q",
+            axis=alt.Axis(title="title %", grid=False),
+            scale=alt.Scale(domain=[0, max(p.title_pct for p in contenders) * 118]),
+        ),  # headroom, so the leader's label isn't clipped
         y=alt.Y("team:N", sort="-x", axis=alt.Axis(title=None)),
     )
     bars = base.mark_bar(color="#16a34a", cornerRadiusEnd=4, size=16)
     labels = base.mark_text(align="left", dx=4, color="#8b8b8b").encode(text="pct:Q")
-    st.altair_chart((bars + labels).properties(height=max(120, 26 * len(contenders))))
+    # The height includes the x axis (~60px): size by the bars, or four of them overlap.
+    st.altair_chart((bars + labels).properties(height=60 + 28 * len(contenders)))
 
 
 def _xpoints_scatter(rows: list[UnderlyingRow]) -> AltChart:
@@ -2513,7 +2520,7 @@ def _render_fixtures(fixtures: list[FixtureForecast]) -> None:
     head = "".join(f'<th style="text-align:left;padding:4px 12px 4px 0">{h}</th>' for h in hdr)
     table_style = "width:100%;border-collapse:collapse;font-size:0.86rem"
     st.markdown(
-        f'<table style="{table_style}">{head}{body}</table>',
+        f'<div style="overflow-x:auto"><table style="{table_style}">{head}{body}</table></div>',
         unsafe_allow_html=True,
     )
     st.caption(

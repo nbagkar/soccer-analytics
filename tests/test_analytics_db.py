@@ -167,6 +167,34 @@ class TestPlayoffSides:
         assert adb.playoff_sides("2526", "E0") == set()
         assert "Ay" in [r.team for r in adb.league_table("2526", "E0")]
 
+    def test_form_streaks_and_league_rows_agree_with_the_table(self, adb: AnalyticsDB) -> None:
+        league = _double_round_robin(["A", "B", "C", "D"])
+        playoff = [result("Lower", "D", 2, 0, day=28), result("D", "Lower", 0, 1, day=30)]
+        adb.load_results(league + playoff)
+        played = {r.team: r.played for r in adb.league_table("2526", "E0")}
+        assert {f.team: f.played for f in adb.team_form("2526", "E0")} == played
+        assert {s.team for s in adb.team_streaks("2526", "E0")} == set(played)
+        assert len(adb.outcomes_for("2526", "E0", league_only=True)) == 12
+        assert len(adb.outcomes_for("2526", "E0")) == 14  # the ratings still see every match
+
+    def test_a_finished_season_projects_its_actual_champion(self, tmp_path) -> None:
+        # FIN 2026: PK-35 counted as a 13th club left 22 imaginary fixtures, so the club that
+        # had already won the title showed 68%, and PK-35 "88% relegated".
+        from soccer.dashboard.data import analytics_snapshot
+
+        path = tmp_path / "analytics.duckdb"
+        playoff = [result("Lower", "D", 2, 0, day=28), result("D", "Lower", 0, 1, day=30)]
+        with AnalyticsDB(path) as adb:
+            adb.load_results(_double_round_robin(["A", "B", "C", "D"]) + playoff)
+            champion = adb.league_table("2526", "E0")[0].team
+        snap = analytics_snapshot(path, "2526", "E0", sims=200)
+        assert snap is not None
+        assert (snap.played, snap.total) == (12, 12)
+        assert snap.names[snap.title_odds[0].team] == champion
+        assert snap.title_odds[0].title_pct == 1.0
+        assert {p.team for p in snap.title_odds} == {"a", "b", "c", "d"}
+        assert {p.team for p in snap.power} == {"a", "b", "c", "d"}
+
     def test_nothing_is_thin_early_in_a_season(self, adb: AnalyticsDB) -> None:
         adb.load_results([result("A", "B", 1, 0, day=1), result("C", "D", 1, 0, day=2)])
         assert adb.thin_teams("2526", "E0") == set()

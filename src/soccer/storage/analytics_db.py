@@ -890,19 +890,23 @@ class AnalyticsDB:
                 sides.add(team)
         return sides
 
+    def _league_games(self, season: str, division: str) -> tuple[str, list[str]]:
+        """(WHERE clause, its parameters) for a season's results without play-off matches.
+        Only "?" placeholders are ever built into the clause."""
+        excluded = sorted(self.playoff_sides(season, division))
+        skip = ""
+        if excluded:
+            marks = ", ".join("?" for _ in excluded)
+            skip = f" AND home_norm NOT IN ({marks}) AND away_norm NOT IN ({marks})"
+        return f"season=? AND division=?{skip}", [season, division, *excluded, *excluded]
+
     def league_table(self, season: str, division: str) -> list[TableRow]:
         """Compute a standings table from results -- validates the data end to end.
 
         Play-off matches against a lower-division side (`playoff_sides`) are left out: they
         are real results (ratings keep them) but not league games, and they added a 1-2 game
         "PK-35" row to the bottom of the table and extra games to its opponent's row."""
-        excluded = sorted(self.playoff_sides(season, division))
-        skip = ""
-        if excluded:
-            marks = ", ".join("?" for _ in excluded)
-            skip = f" AND home_norm NOT IN ({marks}) AND away_norm NOT IN ({marks})"
-        where = f"season=? AND division=?{skip}"
-        params = [season, division, *excluded, *excluded]
+        where, params = self._league_games(season, division)
         rows = self._con.execute(
             f"""
             WITH sides AS (
@@ -921,7 +925,7 @@ class AnalyticsDB:
                    SUM(gf)-SUM(ga) AS gd, SUM(pts) AS pts
             FROM sides GROUP BY team
             ORDER BY pts DESC, gd DESC, gf DESC, team
-            """,  # only "?" placeholders are interpolated above
+            """,
             params + params,
         ).fetchall()
 
@@ -950,10 +954,11 @@ class AnalyticsDB:
         """
         from collections import defaultdict
 
+        where, params = self._league_games(season, division)
         rows = self._con.execute(
             "SELECT match_date, home, away, fthg, ftag FROM results "
-            "WHERE season=? AND division=? ORDER BY match_date, home",
-            [season, division],
+            f"WHERE {where} ORDER BY match_date, home",
+            params,
         ).fetchall()
 
         # team -> chronological list of (points, gf, ga, result_char, over25, btts)
@@ -993,10 +998,11 @@ class AnalyticsDB:
         """
         from collections import defaultdict
 
+        where, params = self._league_games(season, division)
         rows = self._con.execute(
             "SELECT match_date, home, away, fthg, ftag FROM results "
-            "WHERE season=? AND division=? ORDER BY match_date, home",
-            [season, division],
+            f"WHERE {where} ORDER BY match_date, home",
+            params,
         ).fetchall()
         history: dict[str, list[tuple[str, bool]]] = defaultdict(list)
         for _md, home, away, hg, ag in rows:
@@ -1117,8 +1123,15 @@ class AnalyticsDB:
             ).fetchone()
         return row[0] if row else None
 
-    def outcomes_for(self, season: str, division: str) -> list[ResultRow]:
-        """Results for one (season, division) in date order, for the models to fit on."""
+    def outcomes_for(
+        self, season: str, division: str, *, league_only: bool = False
+    ) -> list[ResultRow]:
+        """Results for one (season, division) in date order, for the models to fit on.
+
+        `league_only` drops play-off matches (`playoff_sides`), as `league_table` does: use it
+        wherever the rows stand for the league itself -- its clubs, standings or fixtures left
+        to play. Counting PK-35 as a 13th Finnish club gave a finished season 22 imaginary
+        fixtures and its champion 68% title odds (2026-12-21)."""
         rows = self._con.execute(
             "SELECT match_date, home, away, home_norm, away_norm, fthg, ftag, "
             "home_shots_target, away_shots_target, close_home_odds, close_draw_odds, "
@@ -1126,7 +1139,10 @@ class AnalyticsDB:
             "FROM results WHERE season=? AND division=? ORDER BY match_date, home",
             [season, division],
         ).fetchall()
-        return [_result_row(r) for r in rows]
+        outcomes = [_result_row(r) for r in rows]
+        if league_only and (sides := self.playoff_sides(season, division)):
+            return [o for o in outcomes if not {o.home_norm, o.away_norm} & sides]
+        return outcomes
 
     def head_to_head(
         self, a_norm: str, b_norm: str, *, limit: int = 200

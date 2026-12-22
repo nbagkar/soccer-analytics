@@ -430,7 +430,7 @@ def analytics_snapshot(
     with AnalyticsDB(analytics_db) as adb:
         available = adb.seasons_loaded()
         table = adb.league_table(season, division)
-        outcomes = adb.outcomes_for(season, division)
+        outcomes = adb.outcomes_for(season, division, league_only=True)
 
     if not outcomes:
         return None
@@ -788,7 +788,7 @@ def season_briefing(
     blended toward the league's weakest teams (`_stabilize_thin_samples`).
     """
     with AnalyticsDB(analytics_db) as adb:
-        anchor = adb.outcomes_for(season, division)
+        anchor = adb.outcomes_for(season, division, league_only=True)
         window = adb.recent_outcomes_through(division, season, n_seasons=FORECAST_SEASONS)
         names = {o.home_norm: o.home for o in anchor} | {o.away_norm: o.away for o in anchor}
         teams = sorted(names)
@@ -885,7 +885,9 @@ def upcoming_season_briefing(
             if anchor_season
             else []
         )
-        anchor_rows = adb.outcomes_for(anchor_season, division) if anchor_season else []
+        anchor_rows = (
+            adb.outcomes_for(anchor_season, division, league_only=True) if anchor_season else []
+        )
     if not window:
         return None
     assert anchor_season is not None  # window is only non-empty when anchor_season was truthy
@@ -1502,7 +1504,7 @@ def underlying_table(analytics_db: Path, season: str, division: str) -> list[Und
     from soccer.models.poisson import DEFAULT_RHO, score_grid
 
     with AnalyticsDB(analytics_db) as adb:
-        rows = adb.outcomes_for(season, division)
+        rows = adb.outcomes_for(season, division, league_only=True)
     with_shots = [
         r for r in rows if r.home_shots_target is not None and r.away_shots_target is not None
     ]
@@ -1608,7 +1610,7 @@ def team_dossier(analytics_db: Path, division: str, season: str, team: str) -> T
         forms = adb.team_form(season, division, last_n=5)
         form = next((f for f in forms if f.team == row.team), None)
         streak = next((s for s in adb.team_streaks(season, division) if s.team == row.team), None)
-        outcomes = adb.outcomes_for(season, division)
+        outcomes = adb.outcomes_for(season, division, league_only=True)
         model = _forecast_fit(outcomes)
 
     strength = model.strengths.get(norm)
@@ -1780,7 +1782,7 @@ def league_profile(analytics_db: Path, season: str, division: str) -> LeagueProf
     score -- so two leagues (or a league across seasons) can be compared like for like.
     """
     with AnalyticsDB(analytics_db) as adb:
-        rows = adb.outcomes_for(season, division)
+        rows = adb.outcomes_for(season, division, league_only=True)
     n = len(rows)
     if not n:
         return None
