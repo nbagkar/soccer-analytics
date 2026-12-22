@@ -89,6 +89,8 @@ def run_checks(adb: AnalyticsDB, *, today: date | None = None) -> list[Finding]:
                 )
             )
 
+    findings += _renamed_clubs(adb)
+
     for division, season, d, home, away, n in con.execute(
         "SELECT division, season, match_date, home, away, COUNT(*) FROM results "
         "GROUP BY division, season, match_date, home_norm, away_norm, home, away "
@@ -158,6 +160,48 @@ def behind_fixtures(
                     f"its newest stored result ({latest}) are not in the results",
                 )
             )
+    return findings
+
+
+# A club renamed by its source: one name stops, another starts, and together they played a
+# normal season. Each half needs a few games, so a play-off side can't complete a pair.
+RENAME_MIN_GAMES = 5
+RENAME_GAMES_SLACK = 3
+
+
+def _renamed_clubs(adb: AnalyticsDB) -> list[Finding]:
+    """Pairs of names in one season that look like a single club renamed part-way through.
+
+    Every season is checked, not just the latest: the old results are the club's rating
+    history. On 2026-12-22 this found exactly the four pairs now in CLUB_RENAMES."""
+    from statistics import median
+
+    seasons: dict[tuple[str, str], list[tuple[str, date, date, int]]] = {}
+    for division, season, name, first, last, n in adb._con.execute(
+        "SELECT division, season, ANY_VALUE(name), MIN(d), MAX(d), COUNT(*) FROM ("
+        "  SELECT division, season, home AS name, home_norm AS norm, match_date AS d FROM results"
+        "  UNION ALL"
+        "  SELECT division, season, away, away_norm, match_date FROM results"
+        ") GROUP BY division, season, norm"
+    ).fetchall():
+        seasons.setdefault((division, season), []).append((name, first, last, n))
+    findings = []
+    for (division, season), clubs in sorted(seasons.items()):
+        normal = median(n for *_rest, n in clubs)
+        halves = [c for c in clubs if RENAME_MIN_GAMES <= c[3] < normal - RENAME_GAMES_SLACK]
+        for old, _first, stopped, n_old in halves:
+            for new, started, _last, n_new in halves:
+                if stopped < started and abs(n_old + n_new - normal) <= RENAME_GAMES_SLACK:
+                    findings.append(
+                        Finding(
+                            WARNING,
+                            "renamed club",
+                            division,
+                            f"{division_name(division)} {season}: {old} ({n_old} games, to "
+                            f"{stopped}) and {new} ({n_new}, from {started}) look like one club "
+                            "-- if so, add it to CLUB_RENAMES",
+                        )
+                    )
     return findings
 
 

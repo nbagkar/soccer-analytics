@@ -584,6 +584,24 @@ def _team_tokens(adb: AnalyticsDB) -> frozenset[str]:
     return frozenset(tokens)
 
 
+def _league_words(q: str) -> set[str]:
+    """Every word of the question that is part of a league it names ("league of ireland").
+
+    Those words are not a player's surname: "worst defence in League of Ireland" used to
+    answer with Stephen Ireland's stats, and Brazil, Holland and German did the same."""
+    words: set[str] = set()
+    for alias in _LEAGUE_ALIASES:
+        if re.search(rf"\b{re.escape(alias)}\b", q):
+            words.update(alias.split())
+    return words
+
+
+def _names_in_full(name: str, q: str) -> bool:
+    """Whether the question spells out a player's whole (multi-word) name, which beats any
+    match on one word of it: "stephen ireland" is not the busiest player called Stephen."""
+    return " " in name and f" {name} " in f" {q} "
+
+
 def _resolve_player(
     q: str, adb: AnalyticsDB, team_tokens: frozenset[str] = frozenset()
 ) -> str | None:
@@ -592,12 +610,13 @@ def _resolve_player(
     StatsBomb stores full legal names ("Lionel Andrés Messi Cuccittini"); users type
     "Messi". So match on the full name OR any distinctive whole-word token (a surname),
     and disambiguate common tokens by picking the player with the most minutes. Tokens that
-    are also a loaded club name are skipped unless the full player name is present.
+    are also a loaded club name, or part of a league the question names, are skipped unless the
+    full player name is present; a name given in full always wins.
     """
     if adb.player_stats_count() == 0:
         return None
-    q_words = set(q.split())
-    best, best_mins = None, -1
+    q_words = set(q.split()) - _league_words(q)
+    best, best_rank = None, (False, -1)
     for player, mins in adb.player_minutes():
         name = _norm(player)
         tokens = [
@@ -605,8 +624,9 @@ def _resolve_player(
             for t in name.split()
             if len(t) >= 5 and t not in _STOP and t not in _COMMON_WORDS and t not in team_tokens
         ]
-        if (name in q or any(t in q_words for t in tokens)) and mins > best_mins:
-            best, best_mins = player, mins
+        rank = (_names_in_full(name, q), mins)
+        if (name in q or any(t in q_words for t in tokens)) and rank > best_rank:
+            best, best_rank = player, rank
     return best
 
 
@@ -620,8 +640,9 @@ def _resolve_players(
     """
     if adb.player_stats_count() == 0:
         return []
-    q_words = set(q.split())
-    found: dict[str, tuple[int, int]] = {}  # player -> (position, minutes)
+    q_words = set(q.split()) - _league_words(q)
+    # player -> (position, (named in full, minutes))
+    found: dict[str, tuple[int, tuple[bool, int]]] = {}
     for player, mins in adb.player_minutes():
         name = _norm(player)
         pos = q.find(name) if name in q else -1
@@ -638,13 +659,13 @@ def _resolve_players(
                     if p != -1 and (pos == -1 or p < pos):
                         pos = p
         if pos != -1:
-            found[player] = (pos, mins)
+            found[player] = (pos, (_names_in_full(name, q), mins))
     # One player per mention: "salah" names Mohamed Salah (most minutes), not also Ibrahim
     # Salah -- otherwise one name could fill both sides of a comparison.
-    per_mention: dict[int, tuple[str, int]] = {}
-    for player, (pos, mins) in found.items():
-        if pos not in per_mention or mins > per_mention[pos][1]:
-            per_mention[pos] = (player, mins)
+    per_mention: dict[int, tuple[str, tuple[bool, int]]] = {}
+    for player, (pos, rank) in found.items():
+        if pos not in per_mention or rank > per_mention[pos][1]:
+            per_mention[pos] = (player, rank)
     return [per_mention[pos][0] for pos in sorted(per_mention)[:limit]]
 
 

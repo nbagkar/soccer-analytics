@@ -128,3 +128,29 @@ def test_check_command_exits_nonzero_on_errors(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(config, "_settings", None)
     assert result.exit_code == 1
     assert "duplicate" in result.output
+
+
+def test_a_club_renamed_mid_season_is_flagged_even_in_a_past_season(tmp_path) -> None:
+    from datetime import timedelta
+
+    teams = ["A", "B", "C", "D", "E", "F", "G", "Old Name"]
+    rows, day = [], date(2023, 1, 1)
+    for i, h in enumerate(teams):
+        for a in teams[i + 1 :]:
+            rows += [_row("2023", "NOR", day, h, a), _row("2023", "NOR", day, a, h)]
+    # Spread the matches out, then rename the club for the second half of its games.
+    rows = [replace(r, match_date=day + timedelta(days=3 * i)) for i, r in enumerate(rows)]
+    own = [i for i, r in enumerate(rows) if "Old Name" in (r.home, r.away)]
+    renamed = list(rows)
+    for i in own[len(own) // 2 :]:
+        r = rows[i]
+        side = "home" if r.home == "Old Name" else "away"
+        renamed[i] = replace(r, **{side: "New Name", f"{side}_norm": "new name"})
+    later = [_row("2024", "NOR", date(2024, 1, 5), "A", "B")]
+
+    for name, data, expected in (("clean", rows, 0), ("renamed", renamed, 1)):
+        with AnalyticsDB(tmp_path / f"{name}.duckdb") as adb:
+            adb.load_results(data + later)
+            found = [f for f in run_checks(adb, today=TODAY) if f.check == "renamed club"]
+        assert len(found) == expected, name
+    assert "Old Name" in found[0].detail and "New Name" in found[0].detail

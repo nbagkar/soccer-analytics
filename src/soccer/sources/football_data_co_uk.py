@@ -423,6 +423,24 @@ def _result_from_score(home: int, away: int) -> str:
     return "H" if home > away else "A" if away > home else "D"
 
 
+# Clubs the source itself renamed part-way through a season: (division, old name) -> new name.
+# Untreated, one club became two -- half a season each in the table, and a rating that
+# restarted from nothing (Dinamo Bucuresti's 14 years of results sat under "Din. Bucuresti").
+# Applied when a file is parsed; stored rows are migrated (AnalyticsDB, NAMES_VERSION 3).
+# `soccer check` reports any new one ("renamed club"). Only add a pair that is certainly the
+# same club: "U Craiova 1948" is a different one, and played in the same league.
+CLUB_RENAMES: dict[tuple[str, str], str] = {
+    ("ROU", "Din. Bucuresti"): "Dinamo Bucuresti",  # Mar 2026
+    ("ROU", "U Craiova"): "Univ. Craiova",  # Feb 2021
+    ("NOR", "Ham-Kam"): "HamKam",  # Sep 2023
+    ("POL", "Gornik Z."): "Gornik Zabrze",  # Mar 2023
+}
+
+
+def _current_name(division: str | None, name: str) -> str:
+    return CLUB_RENAMES.get((division or "", name), name)
+
+
 def parse_new_league_csv(
     text: str, *, division: str, recent_seasons: int | None = None
 ) -> list[MatchResult]:
@@ -444,8 +462,8 @@ def parse_new_league_csv(
     skipped = 0
     for row in rows:
         season = (row.get("Season") or "").strip()
-        home = (row.get("Home") or "").strip()
-        away = (row.get("Away") or "").strip()
+        home = _current_name(division, (row.get("Home") or "").strip())
+        away = _current_name(division, (row.get("Away") or "").strip())
         match_date = _parse_date(row.get("Date") or "")
         hg, ag = _int(row, "HG"), _int(row, "AG")
 
@@ -565,8 +583,8 @@ def parse_upcoming_csv(text: str) -> list[UpcomingOdds]:
             away = (row.get("AwayTeam") or "").strip()
         else:
             division = NEW_LEAGUE_COUNTRIES.get((row.get("Country") or "").strip())
-            home = (row.get("Home") or "").strip()
-            away = (row.get("Away") or "").strip()
+            home = _current_name(division, (row.get("Home") or "").strip())
+            away = _current_name(division, (row.get("Away") or "").strip())
         match_date = _parse_date(row.get("Date") or "")
         line, book = None, None
         for h_key, d_key, a_key in _UPCOMING_KEYS:
