@@ -70,3 +70,18 @@ def test_one_league_name_is_not_read_as_two(
     store: tuple[Path, Path], question: str, intent: str
 ) -> None:
     assert ask(store, question).intent == intent
+
+
+def test_a_long_club_name_does_not_use_up_the_question(tmp_path: Path) -> None:
+    from tests.test_dashboard_data import seed_results
+
+    path = tmp_path / "analytics.duckdb"
+    clubs = ["New York Red Bulls", "Go Ahead Eagles", "Chicago", "Dallas"]
+    seed_results(path, division="USA", teams=clubs)
+    for club in clubs:
+        for question in (club, f"{club} results", f"{club} xg"):
+            reply = answer(question, path)
+            assert reply.intent == "team", question
+            assert reply.text.startswith(f"**{club}**"), question
+    # A longer question the data can't answer still gets an honest "not sure".
+    assert answer("New York Red Bulls ticket prices next month", path).intent == "fallback"

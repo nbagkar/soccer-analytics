@@ -1529,8 +1529,6 @@ def _intent_team(q: str, analytics_db: Path, live_db: Path | None) -> Reply | No
         r"|overview|report on|scout|any good|doing|season so far|rate\b|breakdown|dossier",
         q,
     )
-    if not kw and len(q.split()) > 3:  # a bare club name is a fine "everything about X" ask
-        return None
     with AnalyticsDB(analytics_db) as adb:
         loaded = _loaded_divisions(adb)
         if not loaded:
@@ -1540,6 +1538,11 @@ def _intent_team(q: str, analytics_db: Path, live_db: Path | None) -> Reply | No
         if not named:
             return None
         display, division, season = named[0]
+        # A bare club name, or one more word ("Arsenal results"), is a fine "everything about
+        # X" ask. Measured against the club's own name: a flat three-word limit turned away
+        # "New York Red Bulls" and every other club with a long one.
+        if not kw and len(q.split()) > max(3, len(_norm(display).split()) + 1):
+            return None
         squad_size = len(adb.squad_for(normalize_name(display)))
 
     injured = _flagged_names(live_db, display)
