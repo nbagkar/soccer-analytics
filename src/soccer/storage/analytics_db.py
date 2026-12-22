@@ -21,7 +21,12 @@ from typing import Any
 import duckdb
 import polars as pl
 
-from soccer.sources.football_data_co_uk import MatchResult, UpcomingOdds, season_sort_key
+from soccer.sources.football_data_co_uk import (
+    CLUB_RENAMES,
+    MatchResult,
+    UpcomingOdds,
+    season_sort_key,
+)
 from soccer.sources.statsbomb import Action, PlayerMatchStats, Shot
 
 _SCHEMA = """
@@ -275,7 +280,8 @@ def _profile_select(competition: str | None, season: str | None = None) -> tuple
 
 # Bump when `normalize_name` changes how a name reduces, so stored keys get recomputed on
 # the next open. 2: transliterate letters Unicode cannot decompose (ø, ß, ł, ...).
-NAMES_VERSION = 2
+# 3: join clubs the source renamed mid-season (CLUB_RENAMES) -- bump when adding a pair.
+NAMES_VERSION = 3
 
 # A team needs this many games at the season's median before "thin" (under half) means
 # anything; earlier in a season every count is small.
@@ -777,7 +783,8 @@ class AnalyticsDB:
         """Recompute stored name keys after a change to `normalize_name` (see NAMES_VERSION).
 
         Only names with non-ASCII letters can have changed, so only those are touched; each
-        key is recomputed from its stored display name.
+        key is recomputed from its stored display name. Then clubs the source renamed
+        (CLUB_RENAMES) take their new name and key, as freshly parsed files do.
         """
         from soccer.domain.names import normalize_name
 
@@ -795,6 +802,13 @@ class AnalyticsDB:
                 if fresh and fresh != stored:
                     self._con.execute(
                         f"UPDATE {table} SET {norm}=? WHERE {name}=?", [fresh, display]
+                    )
+        for (division, old), new in CLUB_RENAMES.items():
+            for table in ("results", "odds_observation"):
+                for side in ("home", "away"):
+                    self._con.execute(
+                        f"UPDATE {table} SET {side}=?, {side}_norm=? WHERE division=? AND {side}=?",
+                        [new, normalize_name(new), division, old],
                     )
 
     def close(self) -> None:
