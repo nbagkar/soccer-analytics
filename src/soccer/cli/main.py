@@ -840,7 +840,7 @@ def power_rankings(
     season = _resolve_season(season, division)
     from soccer.models.elo import power_ranking
 
-    outcomes = _load_outcomes(season, division)
+    outcomes = _load_outcomes(season, division, league_only=True)
     ranking = power_ranking(outcomes)
     names = _display_names(outcomes)
     if top > 0:
@@ -1172,7 +1172,7 @@ def simulate(
     from soccer.models.poisson import fit_poisson
     from soccer.models.simulation import simulate_season, standings
 
-    outcomes = _load_outcomes(season, division)
+    outcomes = _load_outcomes(season, division, league_only=True)
     names = _display_names(outcomes)
 
     cutoff = _date.fromisoformat(after) if after else None
@@ -1248,7 +1248,7 @@ def _resolve_season(season: str | None, division: str, *, complete: bool = False
     return ordered[0]
 
 
-def _load_outcomes(season: str, division: str) -> list[ResultRow]:
+def _load_outcomes(season: str, division: str, *, league_only: bool = False) -> list[ResultRow]:
     """Shared loader for the forecasting commands."""
     settings = get_settings()
     if not settings.analytics_db.exists():
@@ -1257,7 +1257,7 @@ def _load_outcomes(season: str, division: str) -> list[ResultRow]:
         )
         raise typer.Exit(code=1)
     with AnalyticsDB(settings.analytics_db) as adb:
-        outcomes = adb.outcomes_for(season, division)
+        outcomes = adb.outcomes_for(season, division, league_only=league_only)
     if not outcomes:
         console.print(
             f"[dim]No results for {season}/{division}.[/dim] Ingest with "
