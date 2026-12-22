@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -306,7 +306,7 @@ def answer(
             intent="no_data",
         )
     q = _expand_derbies(q)
-    q = _augment_with_context(q, context)
+    q = _augment_with_context(q, _relevant_context(q, analytics_db, context))
     reply = _route(q, analytics_db, live_db)
     reply.context = _capture_context(q, analytics_db, context)
     return reply
@@ -369,6 +369,26 @@ def _route(q: str, analytics_db: Path, live_db: Path | None) -> Reply:
 # --- conversation context ----------------------------------------------------
 
 _TEAM_PRONOUN = re.compile(r"\b(they|them|their|theyre|it|its|that team|this team|same team)\b")
+
+
+def _relevant_context(
+    q: str, analytics_db: Path, context: ConversationContext | None
+) -> ConversationContext | None:
+    """The context without its league, when the question names a club that isn't in that
+    league: after a Premier League question, "HamKam form" is about HamKam's own league. A
+    league the club does play in still carries over (Arsenal, after a Champions League one)."""
+    if context is None or context.division is None or _mentions_league(q):
+        return context
+    with AnalyticsDB(analytics_db) as adb:
+        loaded = _loaded_divisions(adb)
+        named = _resolve_teams(q, _team_index(adb, loaded))
+        if not named or context.division not in loaded:
+            return context
+        played = adb.league_table(loaded[context.division], context.division)
+    members = {_norm(row.team) for row in played}
+    if any(_norm(display) in members for display, _div, _season in named):
+        return context
+    return replace(context, division=None)
 
 
 def _augment_with_context(q: str, context: ConversationContext | None) -> str:
@@ -507,8 +527,14 @@ def _resolve_season(q: str, seasons: list[str]) -> str | None:
 
 
 def _league_and_season(q: str, adb: AnalyticsDB, loaded: dict[str, str]) -> tuple[str | None, str]:
-    """Resolve both the division and the season the question asks about (default: latest)."""
-    division = _resolve_league(q, loaded) or _default_league(loaded)
+    """Resolve both the division and the season the question asks about (default: latest).
+
+    A league named in the question wins, then the league of the first club it names, and only
+    then the default. Without the club step "HamKam form" answered with the Premier League's."""
+    division = _resolve_league(q, loaded)
+    if division is None:
+        named = _resolve_teams(q, _team_index(adb, loaded))
+        division = named[0][1] if named else _default_league(loaded)
     if division is None:
         return None, ""
     seasons = [s for s, d, _n in adb.seasons_loaded() if d == division]
@@ -1724,8 +1750,17 @@ def _intent_records(q: str, analytics_db: Path, live_db: Path | None) -> Reply |
         streaks = adb.team_streaks(season, division)
         wins = adb.biggest_wins(season, division, limit=3)
         scoring = adb.highest_scoring(season, division, limit=3)
+        named = _resolve_teams(q, _team_index(adb, loaded))
     if not streaks:
         return None
+    own = next((s for s in streaks if named and _norm(s.team) == _norm(named[0][0])), None)
+    if own and re.search(r"\b(unbeaten|streak)\b", q):
+        return Reply(
+            f"**{own.team}** — {division_name(division)} {season_label(season)}: unbeaten in "
+            f"their last **{own.unbeaten}**, winning run **{own.winning}**, winless run "
+            f"**{own.winless}**. Longest unbeaten run this season: {own.longest_unbeaten}.",
+            suggestions=[f"{own.team} form", f"Longest unbeaten run in {division_name(division)}"],
+        )
     unbeaten = streaks[0]
     text = (
         f"**{division_name(division)} {season_label(season)} records**\n\n"
@@ -1760,7 +1795,8 @@ def _intent_form(q: str, analytics_db: Path, live_db: Path | None) -> Reply | No
                 "rising" if target.trend > 0.15 else "sliding" if target.trend < -0.15 else "steady"
             )
             return Reply(
-                f"**{target.team}** — last 5: **{target.recent_form}** "
+                f"**{target.team}** — last 5 in {division_name(division)}: "
+                f"**{target.recent_form}** "
                 f"({target.recent_ppg:.2f} ppg vs {target.ppg:.2f} season, {arrow}). "
                 f"Over 2.5 goals in {target.over25_rate:.0%} of games."
             )
@@ -1984,6 +2020,7 @@ def _intent_defence(q: str, analytics_db: Path, live_db: Path | None) -> Reply |
             return None
         table = adb.league_table(season, division)
         outcomes = adb.outcomes_for(season, division, league_only=True)
+        named = _resolve_teams(q, _team_index(adb, loaded))
     if not table:
         return None
     venue_m = re.search(r"\b(home|away)\b", q)
@@ -2020,6 +2057,22 @@ def _intent_defence(q: str, analytics_db: Path, live_db: Path | None) -> Reply |
     top = rows[0]
     where = f" at {venue}" if venue else ""
     league = f"{division_name(division)} {season_label(season)}"
+    club = _norm(named[0][0]) if named else None
+    if by_clean and club in stats:
+        own = stats[club]
+        # Level clubs share a rank, so nobody is called 6th on the same count as the 5th.
+        rank = 1 + sum(st["clean"] > own["clean"] for st in stats.values())
+        place = "the most" if rank == 1 else f"{_ordinal(rank)} most"
+        return Reply(
+            f"**{names.get(club, own['name'])}** have **{own['clean']} clean sheets**{where} in "
+            f"{league} ({own['against']} conceded in {own['played']}) — {place} in the "
+            "league.",
+            table=rows,
+            suggestions=[
+                f"{names.get(club, own['name'])} form",
+                f"{division_name(division)} table",
+            ],
+        )
     if by_clean:
         claim = f"the most clean sheets{where} in {league}: **{top['Clean sheets']}**"
     else:
@@ -2834,9 +2887,15 @@ def _intent_league_compare(q: str, analytics_db: Path, live_db: Path | None) -> 
     if not loaded:
         return None
     named: list[str] = []
+    # Longest name first, each taken out once matched: "scottish premiership" is one league,
+    # not also the "prem", and "la liga 2" is not also "la liga".
+    rest = q
     for alias in sorted(_LEAGUE_ALIASES, key=len, reverse=True):
         d = _LEAGUE_ALIASES[alias]
-        if alias in q and d in loaded and d not in named:
+        if d not in loaded:
+            continue
+        rest, hits = re.subn(rf"\b{re.escape(alias)}s?\b", "|", rest)
+        if hits and d not in named:
             named.append(d)
     which = re.search(r"\b(which|what) (league|division|country)\b", q)
     metric_kw = re.search(
