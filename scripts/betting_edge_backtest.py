@@ -40,6 +40,27 @@ Closing-price bets (G, H) use matches before the match day.
 Controls, to show the machinery works: betting every match blind must lose about the margin,
 and a cheat who already knows the closing line must win.
 
+RESULTS (first and only scored run, 2026-12-22; rules above unchanged)
+----------------------------------------------------------------------
+Controls behave: blind at the average price -7.5%, at the best price -2.5%; the cheat +8.9%.
+Test ROI at the headline / realistic price:
+  A  -25.9% / -32.6% (n=269)     D  -6.0% / -9.3%  (n=3,922)    G  +14.6% / +2.4% (n=1,221 / 157)
+  B   +0.7% / -12.0% (n=227)     E  -2.4% / -5.0%  (n=19,476)   H   -3.6% / -11.3% (n=17,711)
+  C   +1.3% /  -5.7% (n=727)     F  -10.6%         (n=5,546)    I   -2.6% / -5.3% (n=14,826)
+All FAIL except G, which meets the PASS rule as written. The rule was too weak: "still
+profitable at the realistic price" rested on 157 bets at +2.4% +/- 16.0%. Our model loses in
+every form tried (D, E, F, H, I).
+
+Follow-up on G (exploratory, chosen after seeing the results, so weaker evidence):
+  * the same 1,221 bets lose 3.2% at the average price; some best prices are plain errors
+    (River Plate at 11.0 with Pinnacle at 1.23)
+  * same idea in the main leagues, one named book's closing price above Pinnacle's fair price:
+    pooled +2.1% +/- 1.6% (2019-21, 13,319 bets) and +3.2% +/- 1.7% (2022+, 10,767 bets), but
+    -10.3% +/- 4.1% in 2025/26. Suggestive, not significant. William Hill is the most
+    consistent (+5.7% +/- 2.9%, then +8.5% +/- 3.0%), but is the best of eight books looked at.
+  * not usable here: it needs Pinnacle's live price, which this source stopped carrying during
+    2025/26 (0% coverage in 2026/27), and closing prices exist only as the match starts.
+
 Usage: python scripts/betting_edge_backtest.py      (needs the raw snapshots and the store)
 """
 
