@@ -180,8 +180,10 @@ def simulate_season(
     # Per-fixture rates and the team columns they credit.
     home_idx = np.array([index[h] for h, _ in remaining], dtype=np.intp)
     away_idx = np.array([index[a] for _, a in remaining], dtype=np.intp)
-    lam = np.array([model.expected_goals(h, a)[0] for h, a in remaining])
-    mu = np.array([model.expected_goals(h, a)[1] for h, a in remaining])
+    # One rate per fixture, or per simulation and fixture once rating noise is applied, so the
+    # shape is left open (numpy 2.6 infers it from the first assignment).
+    lam: np.ndarray = np.array([model.expected_goals(h, a)[0] for h, a in remaining])
+    mu: np.ndarray = np.array([model.expected_goals(h, a)[1] for h, a in remaining])
     if isinstance(rating_noise, Mapping):
         sd = np.array([rating_noise.get(team, 0.0) for team in order])
     else:
