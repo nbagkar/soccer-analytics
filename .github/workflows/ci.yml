@@ -25,10 +25,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
 
       - name: Install
-        run: pip install -e ".[dashboard,dev]"
+        # Exact versions, so a new release of a library can't turn CI red by itself; upgrades
+        # are deliberate edits to constraints.txt.
+        run: pip install -e ".[dashboard,dev]" -c constraints.txt
 
       - name: Lint
         run: ruff check src tests
