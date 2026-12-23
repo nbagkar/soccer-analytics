@@ -1,0 +1,89 @@
+# Exact library versions CI installs (Python 3.12, Linux), including indirect ones.
+#
+# Without this file CI took the newest release of everything on every run, so it could go red
+# with no change here: on 2026-12-23 a scipy-stubs release pulled in numpy 2.6.0rc1, whose
+# types failed mypy on untouched code. pyproject.toml still says what the project *accepts*.
+#
+# To upgrade a package: change its line in a pull request and let CI decide.
+# To upgrade everything: in a pull request, drop `-c constraints.txt` from ci.yml, copy the
+# "Successfully installed" versions from that run's Install step here, and put it back.
+# When adding a dependency, add it here too (and anything it brings in), or it stays unpinned.
+altair==6.4.0
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+ast-serialize==0.13.1
+attrs==26.1.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+contourpy==1.4.0
+cycler==0.12.1
+duckdb==2.0.1
+fonttools==4.69.1
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+iniconfig==2.3.1
+itsdangerous==2.2.0
+jinja2==3.1.6
+jsonschema-specifications==2025.9.1
+jsonschema==4.26.0
+kiwisolver==1.5.1
+librt==0.17.0
+markdown-it-py==4.4.0
+markupsafe==3.0.4
+matplotlib==3.11.2
+mdurl==0.1.2
+mplsoccer==1.8.2
+mypy-extensions==1.2.0
+mypy==2.5.0
+narwhals==2.31.0
+numpy-typing-compat==20260602.2.5
+numpy==2.5.5
+optype==0.19.0
+packaging==26.4
+pandas-stubs==3.1.2.261202
+pandas==3.1.2
+pathspec==1.1.1
+pillow==13.0.0
+platformdirs==4.16.0
+plotly==7.2.0
+pluggy==1.7.0
+polars-runtime-32==2.2.0
+polars==2.2.0
+protobuf==7.37.1
+pyarrow==26.0.1
+pydantic-core==2.50.5
+pydantic-settings==2.16.4
+pydantic==2.14.4
+pydeck==0.9.4
+pygments==2.21.1
+pyparsing==3.3.4
+pytest-asyncio==1.5.0
+pytest==9.2.0
+python-dateutil==4.0.0
+python-dotenv==1.2.4
+python-multipart==0.0.37
+referencing==0.37.0
+requests==2.34.2
+respx==0.23.1
+rich==15.0.0
+rpds-py==2026.9.1
+ruff==0.17.8
+scipy-stubs==1.18.1.1
+scipy==1.18.1
+seaborn==0.13.2
+shellingham==1.5.4
+starlette==1.11.2
+streamlit==1.67.0
+structlog==26.1.0
+typer==0.29.5
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+urllib3==2.8.1
+uvicorn==0.58.0
+watchdog==7.1.1
+websockets==17.4

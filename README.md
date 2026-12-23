@@ -283,7 +283,7 @@ partly because some sources' terms forbid redistributing their payloads.
 ## Development
 
 ```bash
-pip install -e ".[dashboard,dev]"
+pip install -e ".[dashboard,dev]" -c constraints.txt   # the exact versions CI uses
 pytest              # full suite (~2 min)
 ruff check src tests
 ruff format src tests
